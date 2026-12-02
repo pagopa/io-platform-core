@@ -20,7 +20,7 @@ const reportFailure = (phase: "shutdown" | "startup", failure: unknown) => {
 
 /** Starts the Fastify HTTP server for the example application. */
 const main = async (): Promise<void> => {
-  const { server } = createApp();
+  const { server } = createApp(logger);
   let stopping = false;
 
   const shutdown = async (): Promise<void> => {

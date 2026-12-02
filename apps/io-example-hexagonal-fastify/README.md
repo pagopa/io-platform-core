@@ -47,6 +47,25 @@ for sampling and authentication options and the
 [recommended optional instrumentations](../../packages/hexagonal-core/README.md#recommended-optional-instrumentations)
 for when to enable them in other services.
 
+#### Test endpoint
+
+The endpoint is always available in the example app. To verify all seven
+items in Application Insights, configure `APPLICATIONINSIGHTS_CONNECTION_STRING`
+and set `APPINSIGHTS_SAMPLING_PERCENTAGE=100` for the test run:
+
+```sh
+APPINSIGHTS_SAMPLING_PERCENTAGE=100 pnpm --filter io-example-hexagonal-fastify start
+curl -X POST http://localhost:7072/_test/telemetry
+```
+
+The endpoint emits four traces (`debug`, `info`, `warn`, `error`), a custom
+event, an unsampled event and a handled exception. It returns `202 Accepted`
+with a `telemetryTestId` to look up in `customDimensions` across `traces`,
+`customEvents` and `exceptions` in Application Insights. The response does
+not confirm ingestion. Without a connection string, the endpoint still returns
+`202` but uses `noopLogger`, so no telemetry is sent. The endpoint is for local
+testing and is not part of the OpenAPI contract.
+
 ## Project structure
 
 ```
