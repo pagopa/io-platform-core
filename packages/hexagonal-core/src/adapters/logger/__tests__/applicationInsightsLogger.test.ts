@@ -65,6 +65,28 @@ describe("makeApplicationInsightsLogger", () => {
     });
   });
 
+  it("trackUnsampledEvent() forwards a custom event with sampling disabled that callers cannot override", () => {
+    const logger = makeApplicationInsightsLogger({
+      baseProperties: { env: "dev" },
+      client,
+    }).with({ correlationId: "c-1" });
+
+    logger.trackUnsampledEvent({
+      name: "LoginCompleted",
+      properties: { plan: "free", samplingEnabled: true },
+    });
+
+    expect(client.trackEvent).toHaveBeenCalledWith({
+      name: "LoginCompleted",
+      properties: {
+        correlationId: "c-1",
+        env: "dev",
+        plan: "free",
+        samplingEnabled: false,
+      },
+    });
+  });
+
   it("with() returns a child logger that merges context (call-site wins)", () => {
     const logger = makeApplicationInsightsLogger({
       baseProperties: { service: "svc" },

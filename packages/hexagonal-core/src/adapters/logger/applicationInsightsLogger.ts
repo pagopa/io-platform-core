@@ -9,6 +9,12 @@ import type {
 import { type AppInsightsSeverity, toAppInsightsSeverity } from "./severity.js";
 
 /**
+ * Custom-event attribute that `SamplingExemptionsLogRecordProcessor`
+ * (`@pagopa/azure-tracing`) reads to keep an event whose trace was sampled out.
+ */
+const SAMPLING_ENABLED_ATTRIBUTE = "samplingEnabled";
+
+/**
  * Minimal structural surface consumed from the corporate tracing library
  * (Tech Radar `pagopa-azure-tracing`, npm `@pagopa/azure-tracing`). Depending
  * on this seam — rather than the full vendor client — keeps the adapter
@@ -35,7 +41,7 @@ export interface AppInsightsTelemetryClient {
 /** Dependencies for {@link makeApplicationInsightsLogger} (Dependency Injection). */
 export interface ApplicationInsightsLoggerDeps {
   /**
-   * Properties merged into every emitted item (service name, env, region, …).
+   * Properties merged into every emitted item (env, region, …).
    * Call-site / child-context properties take precedence over these.
    */
   readonly baseProperties?: LogProperties;
@@ -92,6 +98,15 @@ export const makeApplicationInsightsLogger = (
       client.trackException({
         exception: exception.error,
         properties: merge(exception.properties),
+      }),
+    trackUnsampledEvent: (event: DomainEvent) =>
+      client.trackEvent({
+        name: event.name,
+        properties: {
+          ...merge(event.properties),
+          // Set last so callers cannot re-enable sampling by accident.
+          [SAMPLING_ENABLED_ATTRIBUTE]: false,
+        },
       }),
     warn: (message, properties) => trace("warn", message, properties),
     with: (context: LogProperties) =>
