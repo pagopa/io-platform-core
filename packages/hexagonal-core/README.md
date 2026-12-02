@@ -41,20 +41,22 @@ src/
 └── adapters/
     ├── error-mapper/    # mapErrorToProblemDetails, mapErrorToHttpResponse (RFC 7807)
     ├── formatter/       # createHttpResponseFormatter, identityFormatter
-    ├── logger/          # makeApplicationInsightsLogger (App Insights via @pagopa/azure-tracing), noopLogger
+    ├── logger/          # makeApplicationInsightsLogger, noopLogger
+    │   └── application-insights-otel/  # makeDefaultApplicationInsightsLogger
     └── validator/       # createHttpRequestValidator, emptyValidator, …
 ```
 
 ## Entry points
 
-| Import path                                   | Contents                                     |
-| --------------------------------------------- | -------------------------------------------- |
-| `@pagopa/hexagonal-core`                      | Everything (domain + adapters)               |
-| `@pagopa/hexagonal-core/domain/errors`        | Domain errors                                |
-| `@pagopa/hexagonal-core/domain/value-objects` | Branded value objects                        |
-| `@pagopa/hexagonal-core/domain/ports`         | Inbound + outbound port types                |
-| `@pagopa/hexagonal-core/adapters`             | Framework-agnostic adapter helpers           |
-| `@pagopa/hexagonal-core/adapters/logger`      | Application Insights logger adapter (opt-in) |
+| Import path                                                        | Contents                                                                                                                     |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `@pagopa/hexagonal-core`                                           | Everything (domain + adapters)                                                                                               |
+| `@pagopa/hexagonal-core/domain/errors`                             | Domain errors                                                                                                                |
+| `@pagopa/hexagonal-core/domain/value-objects`                      | Branded value objects                                                                                                        |
+| `@pagopa/hexagonal-core/domain/ports`                              | Inbound + outbound port types                                                                                                |
+| `@pagopa/hexagonal-core/adapters`                                  | Framework-agnostic adapter helpers                                                                                           |
+| `@pagopa/hexagonal-core/adapters/logger`                           | Application Insights logger adapter for custom telemetry clients, `noopLogger` (opt-in)                                      |
+| `@pagopa/hexagonal-core/adapters/logger/application-insights-otel` | Default Application Insights logger via OpenTelemetry (opt-in, requires `@opentelemetry/api-logs` + `@pagopa/azure-tracing`) |
 
 ## Usage
 
@@ -149,63 +151,187 @@ const result = await validate(request); // Result<{ path: { id: string } }, Vali
 
 ### Logging & telemetry (Application Insights)
 
-The `Logger` port is technology-agnostic; the concrete adapter wraps the
+The `Logger` port is technology-agnostic; the concrete adapters wrap the
 corporate **`@pagopa/azure-tracing`** library (Tech Radar `pagopa-azure-tracing`)
 — never the raw `applicationinsights` client. Depend on the **port** in your
 application layer, and wire the adapter only in the composition root.
 
-The adapter consumes a narrow structural seam (`AppInsightsTelemetryClient`), so
-the composition root bootstraps the corporate library once and passes a small
-shim that maps it onto the seam:
+#### 1. Bootstrap Azure Monitor (once, before any application code)
+
+The sampling setup below requires `@pagopa/azure-tracing` 0.5.13 or later,
+which provides `SamplingExemptionsLogRecordProcessor`. Version 0.5.13 uses
+`@azure/monitor-opentelemetry` 1.21.0 as a transitive dependency; no separate
+installation is needed.
+
+The Azure Monitor SDK must be initialized before the modules it instruments are
+loaded. In an ESM service, put the bootstrap in its own module and preload it
+with `node --import`:
 
 ```ts
-import { makeApplicationInsightsLogger } from "@pagopa/hexagonal-core/adapters/logger";
-import type { AppInsightsTelemetryClient } from "@pagopa/hexagonal-core/adapters/logger";
-import { initAzureMonitor } from "@pagopa/azure-tracing/azure-monitor";
-import { emitCustomEvent } from "@pagopa/azure-tracing/logger";
+// src/instrumentation.ts
+import {
+  initAzureMonitor,
+  SamplingExemptionsLogRecordProcessor,
+} from "@pagopa/azure-tracing/azure-monitor";
+
+initAzureMonitor([], {
+  // Drop the logs of sampled-out traces…
+  enableTraceBasedSamplingForLogs: true,
+  // …but keep errors, exceptions and unsampled events (see below).
+  logRecordProcessors: [new SamplingExemptionsLogRecordProcessor()],
+});
+```
+
+```jsonc
+// package.json
+"scripts": {
+  "start": "node --import ./dist/instrumentation.js dist/main.js"
+}
+```
+
+| Environment variable                        | Purpose                                                         |
+| ------------------------------------------- | --------------------------------------------------------------- |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING`     | Target Application Insights resource                            |
+| `APPLICATIONINSIGHTS_ENTRA_ID_AUTH_ENABLED` | `true` to authenticate with Microsoft Entra ID (recommended)    |
+| `APPINSIGHTS_SAMPLING_PERCENTAGE`           | Trace sampling percentage (`0`–`100`, default `5`)              |
+| `OTEL_SERVICE_NAME`                         | Service name, shown as `cloud_RoleName` in Application Insights |
+
+See the [`@pagopa/azure-tracing` README](https://github.com/pagopa/dx/tree/main/packages/azure-tracing)
+for every option. Register `SamplingExemptionsLogRecordProcessor` **only**
+together with `enableTraceBasedSamplingForLogs: true`, otherwise exempt records
+are exported twice.
+
+#### 2. Create the logger
+
+`makeDefaultApplicationInsightsLogger` (requires `@opentelemetry/api-logs` and
+`@pagopa/azure-tracing` ≥ 0.5.13) returns a ready-to-use `Logger`:
+
+```ts
+import { makeDefaultApplicationInsightsLogger } from "@pagopa/hexagonal-core/adapters/logger/application-insights-otel";
+
+const logger = makeDefaultApplicationInsightsLogger({
+  serviceName: "io-user-profile",
+});
+
+// Traces at each supported severity
+logger.debug("Looking up profile", { userId: "u1" });
+logger.info("Profile fetched", { userId: "u1" });
+logger.warn("Profile cache unavailable");
+logger.error("Profile lookup failed");
+
+// Custom events and exceptions
+logger.trackEvent({ name: "UserProfileCreated" });
+logger.trackUnsampledEvent({
+  name: "LoginCompleted",
+  properties: { idp: "spid" },
+});
+logger.trackException({ error: new Error("Profile store unavailable") });
+
+// Bind request context once instead of passing it to every call
+const requestLogger = logger.with({ correlationId: "c-123" });
+requestLogger.info("Request completed", { statusCode: 200 });
+
+// Flush buffered log records on shutdown, not after each request
+await logger.flush();
+```
+
+`logger.with(...)` returns a lightweight child logger: it creates a new wrapper
+with merged properties, leaving the parent unchanged. It reuses the same
+telemetry client and OpenTelemetry provider, without initializing another SDK
+or creating a separate exporter, connection, or buffer. Child context overrides
+parent properties with the same key, and properties passed to an individual
+call take precedence over both. A child logger's `flush()` flushes the same
+provider as the parent's, not just that child's records.
+
+- Severities are converted to the OpenTelemetry scale (`debug` → `DEBUG`,
+  `info` → `INFO`, `warn` → `WARN`, `error` → `ERROR`).
+- Exceptions carry `exception.type`, `exception.message` and
+  `exception.stacktrace`, so Application Insights stores them as `exceptions`,
+  not as plain traces. `exception.cause` is always included and defaults to
+  `"UNKNOWN CAUSE"` when the error has no cause.
+- The service name is the OpenTelemetry logger name. Empty or whitespace-only
+  names are rejected when creating the logger. The name is **not** added to the
+  properties, since `cloud_RoleName` already comes from `OTEL_SERVICE_NAME`.
+- Property values are sent as strings (custom dimensions).
+
+#### 3. Unsampled events
+
+With trace-based log sampling enabled, the custom events of sampled-out traces
+are dropped. Use `trackUnsampledEvent`, as shown above, for events you want to
+retain even when the surrounding trace is sampled out (e.g. business KPIs).
+
+The event is tagged `samplingEnabled: "false"`, which
+`SamplingExemptionsLogRecordProcessor` uses to re-export it. Without
+trace-based log sampling every event is exported anyway, so the call behaves
+like `trackEvent`.
+
+#### 4. Flush on shutdown
+
+`logger.flush()` forces the export of the buffered **log records** (traces,
+exceptions, custom events). Call it before the process exits:
+
+```ts
+process.on("SIGTERM", async () => {
+  await server.close();
+  await logger.flush();
+  process.exit(0);
+});
+```
+
+#### Custom telemetry client (advanced)
+
+When the default logger does not fit, build the port from
+`@pagopa/hexagonal-core/adapters/logger` with your own client. The adapter
+consumes a narrow structural seam (`AppInsightsTelemetryClient`), so the shim
+must map App Insights severities and exceptions explicitly:
+
+```ts
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
+import { emitCustomEvent } from "@pagopa/azure-tracing/logger";
+import {
+  type AppInsightsTelemetryClient,
+  makeApplicationInsightsLogger,
+} from "@pagopa/hexagonal-core/adapters/logger";
+import { toOtelSeverityNumber } from "@pagopa/hexagonal-core/adapters/logger/application-insights-otel";
 
-// 1. Bootstrap OpenTelemetry / Azure Monitor ONCE at process start.
-//    Reads APPLICATIONINSIGHTS_CONNECTION_STRING from the environment.
-initAzureMonitor();
-
-// 2. Shim the corporate library onto the adapter's structural seam.
-const aiLogger = logs.getLogger("io-user-profile");
+const serviceName = "io-user-profile";
+const aiLogger = logs.getLogger(serviceName);
 const stringify = (p?: Record<string, unknown>): Record<string, string> =>
   Object.fromEntries(Object.entries(p ?? {}).map(([k, v]) => [k, String(v)]));
 
 const client: AppInsightsTelemetryClient = {
+  // Convert at runtime: the App Insights and OpenTelemetry scales differ.
   trackTrace: ({ message, severity, properties }) =>
     aiLogger.emit({
       body: message,
-      severityNumber: severity as unknown as SeverityNumber,
+      severityNumber: toOtelSeverityNumber(severity),
       attributes: stringify(properties),
     }),
   trackEvent: ({ name, properties }) =>
-    emitCustomEvent(name, stringify(properties))(),
+    emitCustomEvent(name, stringify(properties))(serviceName),
+  // Type and a non-empty stack trace make the record an `ExceptionData`.
   trackException: ({ exception, properties }) =>
     aiLogger.emit({
       body: exception.message,
       severityNumber: SeverityNumber.ERROR,
       attributes: {
         ...stringify(properties),
-        "exception.stack": exception.stack ?? "",
+        "exception.type": exception.name,
+        "exception.message": exception.message,
+        "exception.stacktrace":
+          exception.stack || `${exception.name}: ${exception.message}`,
       },
     }),
+  // Without `flush`, `logger.flush()` is a no-op.
+  flush: async () => {
+    const provider: ReturnType<typeof logs.getLoggerProvider> & {
+      forceFlush?: () => Promise<void>;
+    } = logs.getLoggerProvider();
+    await provider.forceFlush?.();
+  },
 };
 
-// 3. Build the port and inject it into your use-case factories.
-const logger = makeApplicationInsightsLogger({
-  client,
-  baseProperties: { service: "io-user-profile" },
-});
-
-logger.info("profile fetched", { userId: "u1" }); // → traces (Information)
-logger.trackEvent({ name: "UserProfileCreated" }); // → customEvents
-logger.trackException({ error: new Error("boom") }); // → exceptions
-
-const requestLogger = logger.with({ correlationId: "c-123" }); // child logger
-await logger.flush(); // flush before a serverless worker suspends
+const logger = makeApplicationInsightsLogger({ client });
 ```
 
 Depend on the **port**, not the adapter, in your application layer:

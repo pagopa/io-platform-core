@@ -4,7 +4,9 @@ packages:
 
 catalog:
   "@asteasolutions/zod-to-openapi": ^8.5.0
-  "@pagopa/azure-tracing": ^0.5.4
+  "@opentelemetry/api-logs": ^0.221.0
+  "@opentelemetry/sdk-logs": ^0.221.0
+  "@pagopa/azure-tracing": ^0.5.13
   "@pagopa/eslint-config": ^6.0.2
   "@standard-schema/spec": ^1.1.0
   "@tsconfig/node22": ^22.0.5
