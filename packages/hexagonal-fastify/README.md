@@ -191,15 +191,9 @@ await app.listen({ port: 3000 });
 A request to `/users/1` returns `200` with the validated user; `/users/999`
 returns `404` with an `application/problem+json` body.
 
-The middleware receives a readonly canonical snapshot containing only `body`,
-`headers`, `path` and `query`. It runs before the request schemas, and an error
-short-circuits the remaining middleware, validation, mapper and use case. The
-ordered tuple is checked statically: each middleware's required context must be
-available and context keys cannot be replaced. A stored sequence uses
-`as const`; a tuple literal passed directly as `middlewares` does not need it.
-The route contract must declare every middleware error status. Non-success
-response schemas are checked at compile time and at runtime for RFC 7807
-compatibility; an invalid response falls back to `500`.
+## Architecture decisions
+
+- [ADR 0001 — Complete HTTP response mapping](docs/adr/0001-complete-http-response-output-mapper.md)
 
 ### Success responses and headers
 
