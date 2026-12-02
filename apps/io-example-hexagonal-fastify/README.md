@@ -8,10 +8,44 @@ produce a committed OpenAPI 3.0.3 spec.
 ## Run
 
 ```sh
+pnpm exec turbo run build --filter=io-example-hexagonal-fastify
 pnpm --filter io-example-hexagonal-fastify start
 ```
 
-Default port: `7072`.
+Default address: `http://localhost:7072`.
+
+### Logging and telemetry
+
+The start script preloads `instrumentation.ts` before loading Fastify.
+`@fastify/otel` supplies the matched route template to HTTP tracing, so
+Application Insights can name requests like `GET /api/v1/widgets/:id/summary`.
+Grouping by `requests.name` lets you measure request volume, latency and
+failures per endpoint, regardless of the actual widget ID. The name uses the
+`:id` placeholder and omits query parameters; this does not redact the separate
+`requests.url` field.
+
+The example disables automatic Fastify handler and lifecycle hook spans to
+reduce trace noise. The Fastify request span and route template are preserved.
+
+The preload also registers `@opentelemetry/instrumentation-runtime-node` for
+event loop metrics such as `nodejs.eventloop.utilization` (a ratio from 0 to 1)
+and `nodejs.eventloop.delay.max` (in seconds). These are process-level metrics,
+not additional spans on individual requests.
+
+Set `APPLICATIONINSIGHTS_CONNECTION_STRING` to enable Azure Monitor and
+`OTEL_SERVICE_NAME=io-example-hexagonal-fastify` to set the service role in
+Application Insights. Without a connection string, the example explicitly
+uses `noopLogger`; it still serves requests but does not emit telemetry.
+
+The entry point uses `makeDefaultApplicationInsightsLogger` for startup and
+lifecycle errors. HTTP request telemetry is handled by instrumentation, without
+a separate request completion log. On `SIGINT` or `SIGTERM`, the server closes
+before the logger is flushed.
+
+See the [shared logger setup](../../packages/hexagonal-core/README.md#logging--telemetry-application-insights)
+for sampling and authentication options and the
+[recommended optional instrumentations](../../packages/hexagonal-core/README.md#recommended-optional-instrumentations)
+for when to enable them in other services.
 
 ## Project structure
 
@@ -23,7 +57,9 @@ src/
     __tests__/               # adapter tests
   application/use-cases/     # use cases and business-logic utilities (with unit tests)
   domain/entities/           # domain model + shared request/response schemas
-  createApp.ts               # composition root
+  createApp.ts               # Fastify composition
+  instrumentation.ts        # Azure Monitor preload
+  main.ts                    # logger setup and process lifecycle
   openapi.ts                 # route-contract assembly
 ```
 

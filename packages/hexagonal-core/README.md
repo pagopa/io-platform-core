@@ -201,6 +201,27 @@ for every option. Register `SamplingExemptionsLogRecordProcessor` **only**
 together with `enableTraceBasedSamplingForLogs: true`, otherwise exempt records
 are exported twice.
 
+##### Recommended optional instrumentations
+
+The logger does not require these packages. Install the ones that fit your
+service and pass their instances in the first argument to `initAzureMonitor`
+instead of `[]`.
+
+- **Fastify HTTP request names (`@fastify/otel`):** register
+  `new FastifyOtelInstrumentation({ registerOnInitialization: true })`.
+  Application Insights uses the matched route template as `requests.name`
+  (for example, `GET /api/v1/widgets/:id/summary` instead of just `GET`).
+  Group by this stable name to measure volume, latency and failures per endpoint
+  without splitting metrics by ID. The name omits path parameter values and
+  query parameters, but does not redact the separate `requests.url` field.
+- **Node.js event loop metrics (`@opentelemetry/instrumentation-runtime-node`):**
+  register `new RuntimeNodeInstrumentation()` to monitor process-level metrics
+  such as `nodejs.eventloop.utilization` and `nodejs.eventloop.delay.max`,
+  without adding spans to individual requests.
+
+The [Fastify example preload](../../apps/io-example-hexagonal-fastify/src/instrumentation.ts)
+shows both instrumentations wired together.
+
 #### 2. Create the logger
 
 `makeDefaultApplicationInsightsLogger` (requires `@opentelemetry/api-logs` and
