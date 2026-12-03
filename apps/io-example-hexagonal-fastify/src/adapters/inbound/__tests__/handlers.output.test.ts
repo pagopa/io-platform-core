@@ -74,7 +74,7 @@ describe("widget Fastify handler output mapping", () => {
     });
   });
 
-  it("rejects an invalid task identifier before sending success headers", async () => {
+  it("returns 500 Internal Server Error when the use case supplies an invalid required task ID", async () => {
     const res = await injectMounted(
       (app) =>
         mountRefreshWidgetHandler(app, async () =>
@@ -87,7 +87,7 @@ describe("widget Fastify handler output mapping", () => {
     expect(res.headers["content-type"]).toContain("application/problem+json");
   });
 
-  it("guards the shared branded header at compile time and validates it independently at runtime", async () => {
+  it("enforces the branded header type at compile time and returns 500 Internal Server Error when outputMapper supplies an invalid required header", async () => {
     type Response = SuccessResponseFromMap<
       typeof refreshWidgetContract.response
     >;
@@ -119,7 +119,7 @@ describe("widget Fastify handler output mapping", () => {
     expect(res.headers["x-widget-task-id"]).toBeUndefined();
   });
 
-  it("returns 204 No Content with an empty body for archive", async () => {
+  it("discards the archive use-case output and returns 204 No Content because the contract requires no response body", async () => {
     expect.hasAssertions();
 
     const res = await injectMounted(
