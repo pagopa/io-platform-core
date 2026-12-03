@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppInsightsTelemetryClient } from "../applicationInsightsLogger.js";
 
@@ -17,6 +17,10 @@ describe("makeApplicationInsightsLogger", () => {
 
   beforeEach(() => {
     client = makeClientMock();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("maps info() to trackTrace with Information severity + merged props", () => {
@@ -114,4 +118,24 @@ describe("makeApplicationInsightsLogger", () => {
 
     await expect(noFlush.flush()).resolves.toBeUndefined();
   });
+
+  it.each(["throws", "rejects"] as const)(
+    "reports a flush failure without rejecting when the client %s",
+    async (failure) => {
+      const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
+      const error = new Error("export failed");
+      client.flush =
+        failure === "throws"
+          ? () => {
+              throw error;
+            }
+          : () => Promise.reject(error);
+      const logger = makeApplicationInsightsLogger({ client });
+
+      await expect(logger.flush()).resolves.toBeUndefined();
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(
+        "Failed to flush Application Insights telemetry.",
+      );
+    },
+  );
 });

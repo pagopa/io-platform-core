@@ -34,12 +34,7 @@ const main = async (): Promise<void> => {
     } catch (error) {
       reportFailure("shutdown", error);
     } finally {
-      try {
-        await logger.flush();
-      } catch (error) {
-        process.stderr.write(`Failed to flush telemetry: ${String(error)}\n`);
-        process.exitCode = 1;
-      }
+      await logger.flush();
     }
   };
 

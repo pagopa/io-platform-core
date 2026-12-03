@@ -55,7 +55,7 @@ export interface ApplicationInsightsLoggerDeps {
  *
  * SDK *initialization* (connection string, sampling, live metrics) is a
  * composition-root concern and is intentionally NOT performed here: an already
- * configured `client` is injected, so this adapter is a pure mapping layer.
+ * configured `client` is injected.
  *
  * @param deps Injected client + base properties.
  * @returns A non-throwing {@link Logger}.
@@ -86,7 +86,11 @@ export const makeApplicationInsightsLogger = (
     debug: (message, properties) => trace("debug", message, properties),
     error: (message, properties) => trace("error", message, properties),
     flush: async () => {
-      await client.flush?.();
+      try {
+        await client.flush?.();
+      } catch {
+        console.error("Failed to flush Application Insights telemetry.");
+      }
     },
     info: (message, properties) => trace("info", message, properties),
     trackEvent: (event: DomainEvent) =>

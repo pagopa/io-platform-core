@@ -288,8 +288,11 @@ like `trackEvent`.
 
 #### 4. Flush on shutdown
 
-`logger.flush()` forces the export of the buffered **log records** (traces,
-exceptions, custom events). Call it before the process exits:
+`logger.flush()` attempts to export buffered **log records** (traces,
+exceptions, custom events). The Application Insights adapter reports failures
+via `console.error()` without rejecting, including when using a custom client.
+Awaiting it confirms that the attempt finished, not that telemetry was delivered.
+Call it before the process exits:
 
 ```ts
 process.on("SIGTERM", async () => {

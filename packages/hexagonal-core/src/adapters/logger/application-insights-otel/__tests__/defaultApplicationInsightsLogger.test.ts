@@ -184,4 +184,17 @@ describe("makeDefaultApplicationInsightsLogger", () => {
 
     expect(forceFlush).toHaveBeenCalledTimes(1);
   });
+
+  it("resolves and reports the failure when forceFlush() rejects", async () => {
+    vi.spyOn(provider, "forceFlush").mockRejectedValue(new Error("timeout"));
+    const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
+    const logger = makeDefaultApplicationInsightsLogger({
+      serviceName: SERVICE_NAME,
+    });
+
+    await expect(logger.flush()).resolves.toBeUndefined();
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      "Failed to flush Application Insights telemetry.",
+    );
+  });
 });
