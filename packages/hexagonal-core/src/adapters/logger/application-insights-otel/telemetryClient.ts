@@ -24,9 +24,13 @@ const describeCause = (cause: unknown): string => {
   if (cause === undefined) {
     return "UNKNOWN CAUSE";
   }
-  return cause instanceof Error
-    ? (cause.stack ?? cause.message)
-    : String(cause);
+  try {
+    return cause instanceof Error
+      ? (cause.stack ?? cause.message)
+      : String(cause);
+  } catch {
+    return "UNREPRESENTABLE CAUSE";
+  }
 };
 
 /**

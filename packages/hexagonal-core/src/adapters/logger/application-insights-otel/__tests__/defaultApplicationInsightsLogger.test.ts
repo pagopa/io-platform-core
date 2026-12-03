@@ -110,6 +110,27 @@ describe("makeDefaultApplicationInsightsLogger", () => {
     });
   });
 
+  it("emits the original exception when its cause cannot be represented", () => {
+    const error = new TypeError("boom", { cause: Object.create(null) });
+    const logger = makeDefaultApplicationInsightsLogger({
+      serviceName: SERVICE_NAME,
+    });
+
+    expect(() => logger.trackException({ error })).not.toThrow();
+
+    expect(records()).toHaveLength(1);
+    expect(records()[0]).toMatchObject({
+      attributes: {
+        "exception.cause": "UNREPRESENTABLE CAUSE",
+        "exception.message": "boom",
+        "exception.stacktrace": error.stack,
+        "exception.type": "TypeError",
+      },
+      body: "boom",
+      severityNumber: SeverityNumber.ERROR,
+    });
+  });
+
   it("falls back to a non-empty stacktrace when the error has none", () => {
     const error = new Error("boom");
     error.stack = undefined;
