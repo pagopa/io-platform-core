@@ -88,8 +88,8 @@ export const makeApplicationInsightsLogger = (
     flush: async () => {
       try {
         await client.flush?.();
-      } catch {
-        console.error("Failed to flush Application Insights telemetry.");
+      } catch (err) {
+        console.error("Failed to flush Application Insights telemetry.", err);
       }
     },
     info: (message, properties) => trace("info", message, properties),

@@ -135,6 +135,7 @@ describe("makeApplicationInsightsLogger", () => {
       await expect(logger.flush()).resolves.toBeUndefined();
       expect(reportError).toHaveBeenCalledExactlyOnceWith(
         "Failed to flush Application Insights telemetry.",
+        error,
       );
     },
   );

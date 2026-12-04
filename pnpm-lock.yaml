@@ -9,9 +9,15 @@ catalogs:
     '@asteasolutions/zod-to-openapi':
       specifier: ^8.5.0
       version: 8.5.0
+    '@azure/monitor-opentelemetry-exporter':
+      specifier: 1.0.0-beta.47
+      version: 1.0.0-beta.47
     '@fastify/otel':
       specifier: 0.21.0
       version: 0.21.0
+    '@opentelemetry/api':
+      specifier: ^1.9.1
+      version: 1.9.1
     '@opentelemetry/api-logs':
       specifier: ^0.221.0
       version: 0.221.0
@@ -169,6 +175,12 @@ importers:
         specifier: 'catalog:'
         version: 4.4.3
     devDependencies:
+      '@azure/monitor-opentelemetry-exporter':
+        specifier: 'catalog:'
+        version: 1.0.0-beta.47
+      '@opentelemetry/api':
+        specifier: 'catalog:'
+        version: 1.9.1
       '@opentelemetry/api-logs':
         specifier: 'catalog:'
         version: 0.221.0

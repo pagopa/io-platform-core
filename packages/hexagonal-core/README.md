@@ -277,6 +277,11 @@ provider as the parent's, not just that child's records.
 
 #### 3. Unsampled events
 
+**Breaking change for custom loggers:** `Logger` implementations and test
+doubles must now implement `trackUnsampledEvent(event: DomainEvent): void`.
+A no-op is acceptable if they do not need to retain these events. The built-in
+adapters already implement the method.
+
 With trace-based log sampling enabled, the custom events of sampled-out traces
 are dropped. Use `trackUnsampledEvent`, as shown above, for events you want to
 retain even when the surrounding trace is sampled out (e.g. business KPIs).

@@ -1,9 +1,12 @@
+import { AzureMonitorLogExporter } from "@azure/monitor-opentelemetry-exporter";
+import { context, ROOT_CONTEXT, trace, TraceFlags } from "@opentelemetry/api";
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
 import {
   InMemoryLogRecordExporter,
   LoggerProvider,
   SimpleLogRecordProcessor,
 } from "@opentelemetry/sdk-logs";
+import { SamplingExemptionsLogRecordProcessor } from "@pagopa/azure-tracing/azure-monitor";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppInsightsSeverity } from "../../severity.js";
@@ -25,6 +28,64 @@ describe("toOtelSeverityNumber", () => {
   ])("converts App Insights severity %i to OTel %i", (severity, expected) => {
     expect(toOtelSeverityNumber(severity)).toBe(expected);
   });
+});
+
+it("exports only the sampling-exempt event from a sampled-out span", async () => {
+  const exporter = new InMemoryLogRecordExporter();
+  const exportLogs = vi
+    .spyOn(AzureMonitorLogExporter.prototype, "export")
+    .mockImplementation((records, callback) => {
+      exporter.export(records, callback);
+      return Promise.resolve();
+    });
+  vi.stubEnv("APPLICATIONINSIGHTS_STATSBEAT_DISABLED", "true");
+
+  const provider = new LoggerProvider({
+    processors: [
+      new SamplingExemptionsLogRecordProcessor({
+        connectionString:
+          "InstrumentationKey=00000000-0000-0000-0000-000000000001",
+        disableOfflineStorage: true,
+      }),
+    ],
+  });
+  logs.setGlobalLoggerProvider(provider);
+
+  const spanContext = {
+    spanId: "1111111111111111",
+    traceFlags: TraceFlags.NONE,
+    traceId: "11111111111111111111111111111111",
+  };
+  const activeContext = vi
+    .spyOn(context, "active")
+    .mockReturnValue(trace.setSpanContext(ROOT_CONTEXT, spanContext));
+
+  try {
+    const logger = makeDefaultApplicationInsightsLogger({
+      serviceName: SERVICE_NAME,
+    });
+    logger.trackEvent({ name: "RegularEvent" });
+    logger.trackUnsampledEvent({ name: "ExemptEvent" });
+    await provider.forceFlush();
+
+    expect(exporter.getFinishedLogRecords()).toMatchObject([
+      {
+        attributes: {
+          [CUSTOM_EVENT_NAME_ATTRIBUTE]: "ExemptEvent",
+        },
+        spanContext,
+      },
+    ]);
+  } finally {
+    activeContext.mockRestore();
+    logs.disable();
+    try {
+      await provider.shutdown();
+    } finally {
+      exportLogs.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }
 });
 
 describe("makeDefaultApplicationInsightsLogger", () => {
@@ -186,7 +247,8 @@ describe("makeDefaultApplicationInsightsLogger", () => {
   });
 
   it("resolves and reports the failure when forceFlush() rejects", async () => {
-    vi.spyOn(provider, "forceFlush").mockRejectedValue(new Error("timeout"));
+    const error = new Error("timeout");
+    vi.spyOn(provider, "forceFlush").mockRejectedValue(error);
     const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
     const logger = makeDefaultApplicationInsightsLogger({
       serviceName: SERVICE_NAME,
@@ -195,6 +257,7 @@ describe("makeDefaultApplicationInsightsLogger", () => {
     await expect(logger.flush()).resolves.toBeUndefined();
     expect(reportError).toHaveBeenCalledExactlyOnceWith(
       "Failed to flush Application Insights telemetry.",
+      error,
     );
   });
 });

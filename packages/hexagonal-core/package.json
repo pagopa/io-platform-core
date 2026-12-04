@@ -127,6 +127,8 @@
     }
   },
   "devDependencies": {
+    "@azure/monitor-opentelemetry-exporter": "catalog:",
+    "@opentelemetry/api": "catalog:",
     "@opentelemetry/api-logs": "catalog:",
     "@opentelemetry/sdk-logs": "catalog:",
     "@pagopa/azure-tracing": "catalog:",
