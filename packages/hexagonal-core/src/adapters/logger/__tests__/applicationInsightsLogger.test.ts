@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppInsightsTelemetryClient } from "../applicationInsightsLogger.js";
 
@@ -17,6 +17,10 @@ describe("makeApplicationInsightsLogger", () => {
 
   beforeEach(() => {
     client = makeClientMock();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("maps info() to trackTrace with Information severity + merged props", () => {
@@ -65,6 +69,28 @@ describe("makeApplicationInsightsLogger", () => {
     });
   });
 
+  it("trackUnsampledEvent() forwards a custom event with sampling disabled that callers cannot override", () => {
+    const logger = makeApplicationInsightsLogger({
+      baseProperties: { env: "dev" },
+      client,
+    }).with({ correlationId: "c-1" });
+
+    logger.trackUnsampledEvent({
+      name: "LoginCompleted",
+      properties: { plan: "free", samplingEnabled: true },
+    });
+
+    expect(client.trackEvent).toHaveBeenCalledWith({
+      name: "LoginCompleted",
+      properties: {
+        correlationId: "c-1",
+        env: "dev",
+        plan: "free",
+        samplingEnabled: false,
+      },
+    });
+  });
+
   it("with() returns a child logger that merges context (call-site wins)", () => {
     const logger = makeApplicationInsightsLogger({
       baseProperties: { service: "svc" },
@@ -92,4 +118,25 @@ describe("makeApplicationInsightsLogger", () => {
 
     await expect(noFlush.flush()).resolves.toBeUndefined();
   });
+
+  it.each(["throws", "rejects"] as const)(
+    "reports a flush failure without rejecting when the client %s",
+    async (failure) => {
+      const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
+      const error = new Error("export failed");
+      client.flush =
+        failure === "throws"
+          ? () => {
+              throw error;
+            }
+          : () => Promise.reject(error);
+      const logger = makeApplicationInsightsLogger({ client });
+
+      await expect(logger.flush()).resolves.toBeUndefined();
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(
+        "Failed to flush Application Insights telemetry.",
+        error,
+      );
+    },
+  );
 });

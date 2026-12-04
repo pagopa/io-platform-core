@@ -8,7 +8,7 @@
  * logging must not alter a use case's control flow.
  */
 
-/** A custom business/domain event (maps to App Insights `customEvents`). */
+/** A custom business/domain event */
 export interface DomainEvent {
   /** Stable event name, e.g. `"UserProfileCreated"`. */
   readonly name: string;
@@ -22,7 +22,7 @@ export interface DomainEvent {
  * @remarks Implementations MUST be non-throwing and side-effect-only.
  */
 export interface Logger {
-  /** Low-level diagnostic trace (App Insights severity `Verbose`). */
+  /** Low-level diagnostic trace (severity `Verbose`). */
   debug(message: string, properties?: LogProperties): void;
   /** Error trace (severity `Error`). */
   error(message: string, properties?: LogProperties): void;
@@ -37,10 +37,15 @@ export interface Logger {
   /** Informational trace (severity `Information`). */
   info(message: string, properties?: LogProperties): void;
 
-  /** Track a custom domain event (App Insights `customEvents`). */
+  /** Track a custom domain event. */
   trackEvent(event: DomainEvent): void;
   /** Track a handled/unhandled exception with its stack. */
   trackException(exception: TrackedException): void;
+
+  /**
+   * Track a custom domain event bypassing any sampling.
+   */
+  trackUnsampledEvent(event: DomainEvent): void;
 
   /** Warning trace (severity `Warning`). */
   warn(message: string, properties?: LogProperties): void;

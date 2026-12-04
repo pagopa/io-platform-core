@@ -17,12 +17,16 @@
     "format:check": "prettier --check .",
     "lint": "pnpm lint:check --fix",
     "lint:check": "eslint .",
-    "start": "node dist/main.js",
+    "start": "node --import ./dist/instrumentation.js dist/main.js",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "generate": "tsx src/scripts/generate.ts"
   },
   "dependencies": {
+    "@fastify/otel": "catalog:",
+    "@opentelemetry/api-logs": "catalog:",
+    "@opentelemetry/instrumentation-runtime-node": "catalog:",
+    "@pagopa/azure-tracing": "catalog:",
     "@pagopa/hexagonal-core": "workspace:^",
     "@pagopa/hexagonal-fastify": "workspace:^",
     "@pagopa/hexagonal-openapi": "workspace:^",

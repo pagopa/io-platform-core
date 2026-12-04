@@ -1,6 +1,9 @@
+import type { Logger } from "@pagopa/hexagonal-core/domain/ports";
 import type { ErrorResponderConfig } from "@pagopa/hexagonal-fastify";
 
+import { noopLogger } from "@pagopa/hexagonal-core/adapters/logger";
 import fastify, { type FastifyInstance } from "fastify";
+import { randomUUID } from "node:crypto";
 
 import {
   mountArchiveWidgetHandler,
@@ -40,8 +43,25 @@ const errorResponderConfig: ErrorResponderConfig = {
  *
  * @returns The configured Fastify server instance.
  */
-export const createApp = (): { server: FastifyInstance } => {
+export const createApp = (
+  telemetryTestLogger: Logger = noopLogger,
+): { server: FastifyInstance } => {
   const server = fastify();
+
+  server.post("/_test/telemetry", async (_request, reply) => {
+    const telemetryTestId = randomUUID();
+    const logger = telemetryTestLogger.with({ telemetryTestId });
+
+    logger.debug("Telemetry test: debug");
+    logger.info("Telemetry test: info");
+    logger.warn("Telemetry test: warn");
+    logger.error("Telemetry test: error");
+    logger.trackEvent({ name: "TelemetryTestEvent" });
+    logger.trackUnsampledEvent({ name: "TelemetryTestUnsampledEvent" });
+    logger.trackException({ error: new Error("Telemetry test: exception") });
+
+    return reply.code(202).send({ telemetryTestId });
+  });
 
   mountListWidgetsHandler(
     server,

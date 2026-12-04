@@ -74,6 +74,16 @@
         "types": "./dist/adapters/logger.d.cts",
         "default": "./dist/adapters/logger.cjs"
       }
+    },
+    "./adapters/logger/application-insights-otel": {
+      "import": {
+        "types": "./dist/adapters/logger/application-insights-otel.d.ts",
+        "default": "./dist/adapters/logger/application-insights-otel.js"
+      },
+      "require": {
+        "types": "./dist/adapters/logger/application-insights-otel.d.cts",
+        "default": "./dist/adapters/logger/application-insights-otel.cjs"
+      }
     }
   },
   "scripts": {
@@ -102,17 +112,25 @@
     "access": "public"
   },
   "peerDependencies": {
+    "@opentelemetry/api-logs": "catalog:",
     "@pagopa/azure-tracing": "catalog:",
     "@standard-schema/spec": "catalog:",
     "neverthrow": "catalog:",
     "zod": "catalog:"
   },
   "peerDependenciesMeta": {
+    "@opentelemetry/api-logs": {
+      "optional": true
+    },
     "@pagopa/azure-tracing": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@azure/monitor-opentelemetry-exporter": "catalog:",
+    "@opentelemetry/api": "catalog:",
+    "@opentelemetry/api-logs": "catalog:",
+    "@opentelemetry/sdk-logs": "catalog:",
     "@pagopa/azure-tracing": "catalog:",
     "@pagopa/io-platform-typescript-config-node": "workspace:^",
     "@types/node": "catalog:",

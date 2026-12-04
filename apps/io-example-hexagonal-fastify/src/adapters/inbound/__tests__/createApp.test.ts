@@ -1,6 +1,7 @@
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 
-import { describe, expect, it } from "vitest";
+import { noopLogger } from "@pagopa/hexagonal-core/adapters/logger";
+import { describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../../../createApp.js";
 
@@ -17,6 +18,72 @@ const expectProblemJson = (
 };
 
 describe("createApp", () => {
+  it("accepts telemetry test requests with the default logger", async () => {
+    const { server } = createApp();
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/_test/telemetry",
+      });
+      expect(response.statusCode).toBe(202);
+      expect(
+        response.json<{ telemetryTestId: string }>().telemetryTestId,
+      ).toBeTruthy();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("emits every telemetry type with the same test ID", async () => {
+    const child = {
+      ...noopLogger,
+      debug: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      trackEvent: vi.fn(),
+      trackException: vi.fn(),
+      trackUnsampledEvent: vi.fn(),
+      warn: vi.fn(),
+    };
+    const withContext = vi.fn(() => child);
+    const { server } = createApp({ ...noopLogger, with: withContext });
+
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/_test/telemetry",
+      });
+      const { telemetryTestId } = response.json<{ telemetryTestId: string }>();
+
+      expect(response.statusCode).toBe(202);
+      expect(telemetryTestId).toBeTruthy();
+      expect(withContext).toHaveBeenCalledExactlyOnceWith({ telemetryTestId });
+      expect(child.debug).toHaveBeenCalledExactlyOnceWith(
+        "Telemetry test: debug",
+      );
+      expect(child.info).toHaveBeenCalledExactlyOnceWith(
+        "Telemetry test: info",
+      );
+      expect(child.warn).toHaveBeenCalledExactlyOnceWith(
+        "Telemetry test: warn",
+      );
+      expect(child.error).toHaveBeenCalledExactlyOnceWith(
+        "Telemetry test: error",
+      );
+      expect(child.trackEvent).toHaveBeenCalledExactlyOnceWith({
+        name: "TelemetryTestEvent",
+      });
+      expect(child.trackUnsampledEvent).toHaveBeenCalledExactlyOnceWith({
+        name: "TelemetryTestUnsampledEvent",
+      });
+      expect(child.trackException).toHaveBeenCalledExactlyOnceWith({
+        error: new Error("Telemetry test: exception"),
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
   const routes = [
     { method: "GET", url: "/api/v1/widgets" },
     { method: "GET", url: `/api/v1/widgets/${ID}` },
