@@ -28,7 +28,9 @@ pnpm add @pagopa/hexagonal-fastify @pagopa/hexagonal-core fastify zod neverthrow
   An optional `outputMapper` maps the use-case output to the success schema's
   input before encoding; redirect / no-body (`204`) responses strip the body.
   Optional `middlewares` run after Fastify parsing and before request-schema
-  validation; their append-only context is passed to `inputMapper`.
+  validation; their append-only context is passed to `inputMapper`. An
+  optional `logger` logs the errors returned by the use case (see
+  [Error logging](#error-logging)).
 - `createFastifyRequestValidator` / `fastifyExtractPayload` — bind the core
   Standard Schema validator to `FastifyRequest` (`path` from `request.params`).
 - `sendErrorResponse` — write a domain error as RFC 7807 problem+json (delegates
@@ -188,6 +190,38 @@ await app.listen({ port: 3000 });
 
 A request to `/users/1` returns `200` with the validated user; `/users/999`
 returns `404` with an `application/problem+json` body.
+
+## Error logging
+
+Pass a `Logger` (port from `@pagopa/hexagonal-core/domain/ports`) to
+`mountFastifyRoute` to log the errors returned by the use case. Bind your own
+context (e.g. `component`) with `logger.with` before passing it:
+
+```ts
+mountFastifyRoute(app, {
+  contract,
+  inputMapper,
+  logger: logger.with({ component: "getUser" }),
+  useCase,
+});
+```
+
+Each error is logged with `logDomainError` from
+`@pagopa/hexagonal-core/adapters/logger`, on a child logger carrying
+`stage: "use-case"` in addition to the context bound by the app (e.g.
+`component`):
+
+- errors mapped to a `5xx` status (including unknown kinds) are tracked as
+  exceptions, which trace-based log sampling never drops;
+- the others are logged as warnings with their `errorKind`, sampled with the
+  trace.
+
+An exception thrown by the use case is tracked with its original stack (also
+with `stage: "use-case"`); the response is unchanged.
+
+The logger is optional: **without it nothing is logged**. There is no need to
+wrap the use case with a logging decorator. Errors raised outside the use case
+(middleware, request validation, mappers) are not logged yet.
 
 ## Architecture decisions
 

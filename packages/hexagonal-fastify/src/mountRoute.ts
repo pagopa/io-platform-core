@@ -20,6 +20,7 @@ import type {
 import type { BaseError } from "@pagopa/hexagonal-core/domain/errors";
 import type {
   InputValidator,
+  Logger,
   UseCase,
 } from "@pagopa/hexagonal-core/domain/ports";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -33,6 +34,7 @@ import {
   isRedirectEntry,
   isSuccessStatus,
 } from "@pagopa/hexagonal-core/adapters";
+import { logDomainError } from "@pagopa/hexagonal-core/adapters/logger";
 import { GenericError } from "@pagopa/hexagonal-core/domain/errors";
 import { z as zod } from "zod";
 
@@ -93,6 +95,34 @@ const buildWireSchema = (request: RouteRequestSchemas) =>
     path: request.path ?? zod.unknown(),
     query: request.query ?? zod.unknown(),
   });
+
+/**
+ * Wraps a use case so that every error it returns is logged with
+ * {@link logDomainError}, leaving the result untouched. A thrown exception is
+ * tracked with its original stack and rethrown, so the HTTP response is the
+ * same as without a logger.
+ */
+const withUseCaseErrorLogging =
+  <I extends object, O, E extends BaseError>(
+    useCase: UseCase<I, O, E>,
+    logger: Logger,
+  ): UseCase<I, O, E> =>
+  async (input) => {
+    let result: Awaited<ReturnType<typeof useCase>>;
+    try {
+      result = await useCase(input);
+    } catch (thrown) {
+      logger.trackException({
+        error:
+          thrown instanceof Error
+            ? thrown
+            : new Error(String(thrown), { cause: thrown }),
+      });
+      throw thrown;
+    }
+    if (result.isErr()) logDomainError(logger, result.error);
+    return result;
+  };
 
 /** Converts an OpenAPI path (`/users/{id}`) to Fastify syntax (`/users/:id`). */
 const toFastifyPath = (path: string): string =>
@@ -219,14 +249,21 @@ const buildSuccessResponder = <O, R>(
  *     validation falls back to `500` if a contract is bypassed or a refinement
  *     rejects the mapped error payload.
  *
+ * Error logging: when `spec.logger` is provided, every error returned by the
+ * use case is logged with `logDomainError` on a child logger carrying
+ * `stage: "use-case"`: errors mapped to a `5xx` status are tracked as
+ * exceptions, the others are logged as warnings. An
+ * exception thrown by the use case is tracked with its original stack; the
+ * response is unchanged (a generic `500`). Without a logger nothing is logged.
+ *
  * @typeParam Req Request schemas declared by the contract.
  * @typeParam Resp Response map declared by the contract.
  * @typeParam UseCaseInput Input type accepted by the use case.
  * @typeParam O Use-case output type.
  * @typeParam E Domain error type the use case can return.
  * @param server The Fastify instance to mount the route on.
- * @param spec The route contract, input mapper, use case and optional output
- *   mapper.
+ * @param spec The route contract, input mapper, use case, optional output
+ *   mapper and optional logger.
  * @param config Optional error responder configuration.
  */
 export function mountFastifyRoute<
@@ -246,6 +283,7 @@ export function mountFastifyRoute<
       req: WireRequest<Req>,
       context: Readonly<HttpMiddlewareContext<NoInfer<Middlewares>>>,
     ) => UseCaseInput;
+    logger?: Logger;
     middlewares?: Middlewares &
       NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>;
     outputMapper: (output: O) => SuccessBodyInput<Resp>;
@@ -272,6 +310,7 @@ export function mountFastifyRoute<
       req: WireRequest<Req>,
       context: Readonly<HttpMiddlewareContext<NoInfer<Middlewares>>>,
     ) => UseCaseInput;
+    logger?: Logger;
     middlewares?: Middlewares &
       NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>;
     useCase: NoInfer<
@@ -296,6 +335,7 @@ export function mountFastifyRoute<
       req: WireRequest<Req>,
       context: Readonly<HttpMiddlewareContext<Middlewares>>,
     ) => UseCaseInput;
+    logger?: Logger;
     middlewares?: Middlewares &
       NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>;
     outputMapper?: (output: O) => SuccessBodyInput<Resp>;
@@ -304,6 +344,13 @@ export function mountFastifyRoute<
   config?: ErrorResponderConfig,
 ): void {
   const successEntry = resolveSuccessEntry(spec.contract.response);
+
+  const useCase = spec.logger
+    ? withUseCaseErrorLogging(
+        spec.useCase,
+        spec.logger.with({ stage: "use-case" }),
+      )
+    : spec.useCase;
 
   const wire = buildWireSchema(spec.contract.request);
 
@@ -337,15 +384,10 @@ export function mountFastifyRoute<
           payload,
           validator,
           inputMapper,
-          spec.useCase,
+          useCase,
           spec.middlewares,
         )
-      : executeHttpRequestPipeline(
-          payload,
-          validator,
-          inputMapper,
-          spec.useCase,
-        );
+      : executeHttpRequestPipeline(payload, validator, inputMapper, useCase);
   };
 
   const handler = createHttpHandlerFromExecution(
