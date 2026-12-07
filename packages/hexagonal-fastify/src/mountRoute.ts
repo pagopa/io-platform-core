@@ -34,7 +34,6 @@ import {
   isRedirectEntry,
   isSuccessStatus,
 } from "@pagopa/hexagonal-core/adapters";
-import { logDomainError } from "@pagopa/hexagonal-core/adapters/logger";
 import { GenericError } from "@pagopa/hexagonal-core/domain/errors";
 import { z as zod } from "zod";
 
@@ -50,6 +49,7 @@ import {
   type SuccessStatusCode,
 } from "./httpHandlerBuilder.js";
 import { fastifyExtractPayload } from "./validator/fastifyRequestValidator.js";
+import { withUseCaseErrorLogging } from "./withUseCaseErrorLogging.js";
 
 const fastifyMethod = {
   delete: "DELETE",
@@ -95,34 +95,6 @@ const buildWireSchema = (request: RouteRequestSchemas) =>
     path: request.path ?? zod.unknown(),
     query: request.query ?? zod.unknown(),
   });
-
-/**
- * Wraps a use case so that every error it returns is logged with
- * {@link logDomainError}, leaving the result untouched. A thrown exception is
- * tracked with its original stack and rethrown, so the HTTP response is the
- * same as without a logger.
- */
-const withUseCaseErrorLogging =
-  <I extends object, O, E extends BaseError>(
-    useCase: UseCase<I, O, E>,
-    logger: Logger,
-  ): UseCase<I, O, E> =>
-  async (input) => {
-    let result: Awaited<ReturnType<typeof useCase>>;
-    try {
-      result = await useCase(input);
-    } catch (thrown) {
-      logger.trackException({
-        error:
-          thrown instanceof Error
-            ? thrown
-            : new Error(String(thrown), { cause: thrown }),
-      });
-      throw thrown;
-    }
-    if (result.isErr()) logDomainError(logger, result.error);
-    return result;
-  };
 
 /** Converts an OpenAPI path (`/users/{id}`) to Fastify syntax (`/users/:id`). */
 const toFastifyPath = (path: string): string =>
