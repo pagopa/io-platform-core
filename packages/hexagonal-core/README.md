@@ -383,6 +383,24 @@ import { noopLogger } from "@pagopa/hexagonal-core/adapters/logger";
 const useCase = makeCreateUserProfileUseCase({ logger: noopLogger });
 ```
 
+To log a domain error returned by a `Result`, use `logDomainError`. Errors
+mapped to a `5xx` status (including unknown kinds) are tracked as exceptions,
+which trace-based log sampling never drops; the others are logged as warnings
+and follow the trace sampling. Both carry the `errorKind` property; bind any
+other context to the logger with `logger.with(...)`:
+
+```ts
+import { logDomainError } from "@pagopa/hexagonal-core/adapters/logger";
+
+const result = await useCase(input);
+if (result.isErr()) {
+  logDomainError(logger.with({ component: "createUserProfile" }), result.error);
+}
+```
+
+Routes mounted with `mountFastifyRoute` (`@pagopa/hexagonal-fastify`) already
+log their use-case errors this way when given a `logger`.
+
 ## Middleware and cross-cutting concerns
 
 Cross-cutting concerns — logging, tracing, metrics, audit logging, idempotency,
