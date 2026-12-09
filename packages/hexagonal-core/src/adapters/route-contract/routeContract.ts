@@ -165,8 +165,7 @@ export type EnsureResponseCategories<R extends ResponseMap> =
       : never;
 
 /**
- * Bidirectional check that collapses to `never` when the response map's error
- * codes do not exactly match the HTTP statuses the use case can produce.
+ * Reports missing or unexpected HTTP statuses for use-case and middleware errors.
  *
  * - **Forward** — every use-case error must have a response entry.
  * - **Backward** — every response key that is not a success status (2xx or a
@@ -177,14 +176,14 @@ export type EnsureResponseCategories<R extends ResponseMap> =
 export type EnsureResponseCoversErrors<
   E extends BaseError,
   Resp extends ResponseMap,
-> = [E] extends [never]
-  ? [ErrorResponseKeysOf<Resp>] extends [never]
-    ? unknown
-    : never
-  : [ErrorKindToStatus<E["kind"]>] extends [NumericStatus<StatusKeys<Resp>>]
-    ? [ErrorResponseKeysOf<Resp>] extends [ErrorKindToStatus<E["kind"]>]
+> =
+  ErrorCoverageIssue<
+    ErrorKindToStatus<E["kind"]>,
+    Resp
+  > extends infer Issue extends string
+    ? [Issue] extends [never]
       ? unknown
-      : never
+      : Readonly<Record<Issue, never>>
     : never;
 
 /** Invariant equality check between two types. */
@@ -282,6 +281,10 @@ type EntryAt<R extends ResponseMap, S extends number> = R[Extract<
   keyof R,
   `${S}` | S
 >];
+
+type ErrorCoverageIssue<Expected extends number, Resp extends ResponseMap> =
+  | `ERROR_TS: add response ${Exclude<Expected, NumericStatus<StatusKeys<Resp>>>} for a use-case or middleware error`
+  | `ERROR_TS: remove response ${Exclude<ErrorResponseKeysOf<Resp>, Expected>}; no use-case or middleware error maps to it`;
 
 /**
  * Extracts non-success, non-adapter-only numeric status keys from a response
