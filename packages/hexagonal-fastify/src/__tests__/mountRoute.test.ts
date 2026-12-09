@@ -1026,14 +1026,15 @@ describe("response header and serialization regressions", () => {
       headers?: { extra?: string; "x-optional"?: string };
       status: 200;
     } => ({ body: { id: "1" }, status: 200 });
+    const spec = {
+      contract,
+      inputMapper: () => ({}),
+      outputMapper: mapper,
+      useCase: async () => ok({ id: "1" }),
+    };
     const invalidMount = () =>
-      mountFastifyRoute(app, {
-        contract,
-        inputMapper: () => ({}),
-        // @ts-expect-error optional extra keys are not declared
-        outputMapper: mapper,
-        useCase: async () => ok({ id: "1" }),
-      });
+      // @ts-expect-error an optional undeclared header is invalid even in a stored spec
+      mountFastifyRoute(app, spec);
     expect(invalidMount).toBeDefined();
   });
 

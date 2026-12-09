@@ -8,7 +8,9 @@ import type { Result } from "neverthrow";
 import {
   type BaseError,
   GenericError,
+  type ValidationError,
 } from "@pagopa/hexagonal-core/domain/errors";
+import { err } from "neverthrow";
 
 import { ErrorResponderConfig, sendErrorResponse } from "./errorResponder.js";
 
@@ -60,37 +62,25 @@ export type SuccessResponder<O> = (
  * @param config Optional error responder configuration.
  * @returns A Fastify handler `(request, reply) => Promise<FastifyReply>`.
  */
-export const createHttpHandler =
-  <TUseCaseInput extends object, O, E extends BaseError>(
-    useCase: UseCase<TUseCaseInput, O, E>,
-    inputValidator: InputValidator<FastifyRequest, TUseCaseInput>,
-    onSuccess: SuccessResponder<O>,
-    config?: ErrorResponderConfig,
-  ) =>
-  async (
-    request: FastifyRequest,
-    reply: FastifyReply,
-  ): Promise<FastifyReply> => {
-    try {
-      const inputResult = await inputValidator(request);
-      if (inputResult.isErr()) {
-        return sendErrorResponse(reply, inputResult.error, config);
-      }
-
-      const result = await useCase(inputResult.value);
-      if (result.isErr()) {
-        return sendErrorResponse(reply, result.error, config);
-      }
-
-      return onSuccess(result.value, reply);
-    } catch (err) {
-      return sendErrorResponse(
-        reply,
-        new GenericError(`Unexpected error in HTTP handler. ${err}`),
-        config,
-      );
-    }
-  };
+export const createHttpHandler = <
+  TUseCaseInput extends object,
+  O,
+  E extends BaseError,
+>(
+  useCase: UseCase<TUseCaseInput, O, E>,
+  inputValidator: InputValidator<FastifyRequest, TUseCaseInput>,
+  onSuccess: SuccessResponder<O>,
+  config?: ErrorResponderConfig,
+) =>
+  createHttpHandlerFromExecution<O, E | ValidationError>(
+    async (request) => {
+      const input = await inputValidator(request);
+      return input.isErr() ? err(input.error) : useCase(input.value);
+    },
+    onSuccess,
+    sendErrorResponse,
+    config,
+  );
 
 /**
  * Builds a Fastify handler from a complete request execution function.
@@ -103,8 +93,7 @@ export const createHttpHandlerFromExecution =
   <O, E extends BaseError>(
     execute: RequestExecution<O, E>,
     onSuccess: SuccessResponder<O>,
-    onError: ErrorResponder = (reply, error, config?: ErrorResponderConfig) =>
-      sendErrorResponse(reply, error, config),
+    onError: ErrorResponder = sendErrorResponse,
     config?: ErrorResponderConfig,
   ) =>
   async (
