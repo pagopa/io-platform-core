@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { mountFastifyRoute } from "../mountRoute.js";
+import { UNDESCRIBABLE_THROWN_VALUE_MESSAGE } from "../withUseCaseErrorLogging.js";
 
 const UserSchema = z.object({ id: z.string(), name: z.string() });
 
@@ -656,33 +657,43 @@ describe("mountFastifyRoute use-case error logging", () => {
   const thrownError = new Error("boom");
 
   it.each([
-    ["an Error", thrownError, thrownError],
+    ["an Error", () => thrownError, thrownError],
     [
       "a non-Error value",
-      "boom",
+      () => "boom",
       expect.objectContaining({ cause: "boom", message: "boom" }),
+    ],
+    [
+      "an object with a stateful toString",
+      () => {
+        let conversions = 0;
+        return { toString: () => `boom ${++conversions}` };
+      },
+      expect.objectContaining({ message: UNDESCRIBABLE_THROWN_VALUE_MESSAGE }),
     ],
   ])(
     "tracks %s thrown by the use case and keeps the response unchanged",
-    async (_label, thrown, expectedError) => {
+    async (_label, makeThrown, expectedError) => {
       const { logger, trackException, warn } = makeSpyLogger();
-      const throwingUseCase = async (): Promise<
-        Result<{ id: string; name: string }, never>
-      > => {
-        throw thrown;
-      };
-      const mount = (app: ReturnType<typeof Fastify>, withLogger: boolean) =>
+      const mount = (app: ReturnType<typeof Fastify>, withLogger: boolean) => {
+        const thrown = makeThrown();
+        const throwingUseCase = async (): Promise<
+          Result<{ id: string; name: string }, GenericError>
+        > => {
+          throw thrown;
+        };
         mountFastifyRoute(app, {
           contract: defineRoute({
             method: "get",
             path: "/throwing",
             request: {},
-            response: { 200: UserSchema },
+            response: { 200: UserSchema, 500: ProblemJson },
           }),
           inputMapper: () => ({}),
           ...(withLogger ? { logger } : {}),
           useCase: throwingUseCase,
         });
+      };
       const logged = Fastify();
       const plain = Fastify();
       mount(logged, true);
@@ -691,7 +702,11 @@ describe("mountFastifyRoute use-case error logging", () => {
       const res = await logged.inject({ method: "GET", url: "/throwing" });
       const baseline = await plain.inject({ method: "GET", url: "/throwing" });
 
-      expect(res.statusCode).toBe(500);
+      await logged.close();
+      await plain.close();
+
+      expect(baseline.statusCode).toBe(500);
+      expect(res.statusCode).toBe(baseline.statusCode);
       expect(res.headers["content-type"]).toBe(
         baseline.headers["content-type"],
       );
@@ -700,9 +715,6 @@ describe("mountFastifyRoute use-case error logging", () => {
         error: expectedError,
       });
       expect(warn).not.toHaveBeenCalled();
-
-      await logged.close();
-      await plain.close();
     },
   );
 

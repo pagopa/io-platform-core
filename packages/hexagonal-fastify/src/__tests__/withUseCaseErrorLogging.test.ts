@@ -6,6 +6,7 @@ import {
   NotFoundError,
 } from "@pagopa/hexagonal-core/domain/errors";
 import { err, ok } from "neverthrow";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -117,6 +118,33 @@ describe("withUseCaseErrorLogging", () => {
       const { trackException } = await runThrowingUseCase(thrown);
 
       expect(trackException).toHaveBeenCalledExactlyOnceWith({ error: thrown });
+    });
+
+    it("tracks and rethrows the original Error from another VM realm", async () => {
+      const thrown: unknown = runInNewContext('new Error("boom")');
+
+      const { rejection, trackException } = await runThrowingUseCase(thrown);
+
+      expect(rejection).toBe(thrown);
+      expect(trackException.mock.calls).toHaveLength(1);
+      expect(trackException.mock.calls[0]?.[0].error).toBe(thrown);
+    });
+
+    it.each([
+      { label: "an object", value: {} },
+      { label: "a function", value: () => undefined },
+    ])("tracks $label without calling its toString", async ({ value }) => {
+      const toString = vi.fn(() => "boom");
+      const thrown = Object.assign(value, { toString });
+
+      const { rejection, trackException } = await runThrowingUseCase(thrown);
+
+      expect(rejection).toBe(thrown);
+      expect(toString).not.toHaveBeenCalled();
+      expect(trackException.mock.calls).toHaveLength(1);
+      const tracked = trackException.mock.calls[0]?.[0].error;
+      expect(tracked?.message).toBe(UNDESCRIBABLE_THROWN_VALUE_MESSAGE);
+      expect(tracked?.cause).toBe(thrown);
     });
 
     it("tracks a thrown string wrapped in an Error with the string as message and cause", async () => {
