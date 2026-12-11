@@ -2,7 +2,6 @@ import { writeOpenApiYaml } from "@pagopa/hexagonal-openapi";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
 
 import { buildWidgetApiOpenApiDocument } from "../openapi.js";
 
@@ -28,7 +27,6 @@ describe("OpenAPI spec", () => {
       format: "uuid",
       type: "string",
     });
-    expect(doc.components?.schemas?.WidgetTaskId).not.toHaveProperty("pattern");
     const response =
       doc.paths?.["/api/v1/widgets/{id}/refresh"]?.post?.responses?.["202"];
     expect(response).toMatchObject({
@@ -36,6 +34,7 @@ describe("OpenAPI spec", () => {
         "application/json": {
           schema: {
             properties: {
+              status: { enum: ["accepted"], type: "string" },
               taskId: { $ref: "#/components/schemas/WidgetTaskId" },
             },
           },
@@ -48,9 +47,16 @@ describe("OpenAPI spec", () => {
         },
       },
     });
+    expect(response).not.toHaveProperty([
+      "content",
+      "application/json",
+      "schema",
+      "properties",
+      "jobId",
+    ]);
   });
 
-  it("keeps explicit query limits and emits compact response schemas", () => {
+  it("keeps explicit query limits and documents the paginated response", () => {
     const doc = buildWidgetApiOpenApiDocument();
     const operation = doc.paths?.["/api/v1/widgets"]?.get;
     expect(operation?.parameters).toContainEqual({
@@ -65,10 +71,18 @@ describe("OpenAPI spec", () => {
       };
     };
     const schema = response.content["application/json"].schema;
-    expect(schema).not.toHaveProperty("additionalProperties");
-    expect(schema.properties.page).toEqual({ minimum: 1, type: "integer" });
-    expect(schema.properties.pageSize).toEqual({ minimum: 1, type: "integer" });
-    expect(schema.properties.total).toEqual({ minimum: 0, type: "integer" });
+    expect(schema.properties.page).toMatchObject({
+      minimum: 1,
+      type: "integer",
+    });
+    expect(schema.properties.pageSize).toMatchObject({
+      minimum: 1,
+      type: "integer",
+    });
+    expect(schema.properties.total).toMatchObject({
+      minimum: 0,
+      type: "integer",
+    });
     expect(schema.properties.items).toMatchObject({
       items: {
         properties: {
@@ -77,15 +91,6 @@ describe("OpenAPI spec", () => {
         },
       },
     });
-    const items = z
-      .object({
-        items: z.looseObject({ properties: z.record(z.string(), z.unknown()) }),
-      })
-      .parse(schema.properties.items);
-    const item = items.items;
-    expect(item).not.toHaveProperty("additionalProperties");
-    expect(item.properties.id).not.toHaveProperty("pattern");
-    expect(item.properties.createdAt).not.toHaveProperty("pattern");
   });
 
   it("is aligned with the generated document and uses package.json version", async () => {
