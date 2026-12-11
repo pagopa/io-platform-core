@@ -192,6 +192,33 @@ describe("makeDefaultApplicationInsightsLogger", () => {
     });
   });
 
+  it.each([
+    { hook: "toString", value: {} },
+    { hook: Symbol.toPrimitive, value: () => undefined },
+  ] as const)(
+    "emits an exception without invoking its cause's $hook",
+    ({ hook, value }) => {
+      const convert = vi.fn(() => "converted cause");
+      const cause = Object.assign(value, { [hook]: convert });
+      const error = new Error("boom", { cause });
+      const logger = makeDefaultApplicationInsightsLogger({
+        serviceName: SERVICE_NAME,
+      });
+
+      logger.trackException({ error });
+
+      expect(convert).not.toHaveBeenCalled();
+      expect(records()).toHaveLength(1);
+      expect(records()[0]).toMatchObject({
+        attributes: {
+          "exception.cause": "UNREPRESENTABLE CAUSE",
+          "exception.message": "boom",
+          "exception.stacktrace": error.stack,
+        },
+      });
+    },
+  );
+
   it("falls back to a non-empty stacktrace when the error has none", () => {
     const error = new Error("boom");
     error.stack = undefined;
