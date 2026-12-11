@@ -1,4 +1,5 @@
 import type {
+  ResponseConfig,
   RouteConfig,
   ZodRequestBody,
 } from "@asteasolutions/zod-to-openapi";
@@ -12,12 +13,17 @@ import type {
 
 import {
   extendZodWithOpenApi,
+  getRefId,
   OpenApiGeneratorV3,
   OpenAPIRegistry,
 } from "@asteasolutions/zod-to-openapi";
 import {
+  assertResponseCategories,
+  assertSupportedResponseHeaders,
   getEntryDescription,
+  getEntryHeaders,
   getEntrySchema,
+  isNoBodyStatus,
   isRedirectEntry,
 } from "@pagopa/hexagonal-core/adapters";
 import { z, type ZodType } from "zod";
@@ -44,11 +50,72 @@ export interface GenerateOptions {
   routes: readonly AnyRouteContract[];
 }
 
+interface ComponentNames {
+  inputNames: Set<string>;
+  outputNames: Map<string, string>;
+  reservedNames: Set<string>;
+}
+
 /** Top-level config accepted by the v3.0 generator (excluding `openapi`). */
 type OpenApiTopLevelConfig = Omit<
   Parameters<OpenApiGeneratorV3["generateDocument"]>[0],
   "openapi"
 >;
+
+const reserveComponentNames = (
+  routes: GenerateOptions["routes"],
+  registry: OpenAPIRegistry,
+): ComponentNames => {
+  const inputNames = new Set<string>();
+  const reservedNames = new Set<string>();
+  const reserveInput = (schema: ZodType) => {
+    const candidates = collectSchemas(
+      schema,
+      (child) => (getRefId(child) ?? readSchemaId(child)) !== undefined,
+    );
+    for (const child of candidates) {
+      const id = getRefId(child) ?? readSchemaId(child);
+      if (id !== undefined) inputNames.add(id);
+    }
+  };
+  const reserveOutput = (schema: ZodType) => {
+    for (const named of collectNamedSchemas(schema)) {
+      const id = readSchemaId(named);
+      if (id !== undefined) reservedNames.add(id);
+    }
+  };
+  for (const definition of registry.definitions) {
+    if (
+      definition.type === "component" &&
+      definition.componentType === "schemas"
+    )
+      inputNames.add(definition.name);
+    if (definition.type === "schema" || definition.type === "parameter")
+      reserveInput(definition.schema);
+  }
+  for (const contract of routes) {
+    for (const schema of Object.values(contract.request))
+      if (schema) reserveInput(schema);
+    for (const [key, entry] of Object.entries(contract.response)) {
+      const status = Number(key);
+      const headers = getEntryHeaders(entry);
+      if (headers) reserveOutput(headers);
+      if (isRedirectEntry(entry) || isNoBodyStatus(status)) continue;
+      const schema = getEntrySchema(entry);
+      if (status >= 200 && status < 300) reserveOutput(schema);
+      else reserveInput(schema);
+    }
+  }
+  for (const name of inputNames) reservedNames.add(name);
+  return { inputNames, outputNames: new Map(), reservedNames };
+};
+
+const allocateName = (base: string, reservedNames: Set<string>): string => {
+  let name = base;
+  for (let n = 1; reservedNames.has(name); n++) name = `${base}_${n}`;
+  reservedNames.add(name);
+  return name;
+};
 
 /**
  * Builds an OpenAPI 3.0.3 document from a list of route contracts plus top-level
@@ -64,12 +131,15 @@ export const buildOpenApiDocument = (
 
   // Optional escape hatch for advanced registration (security schemes, …).
   options.registerComponents?.(registry);
+  const names = reserveComponentNames(options.routes, registry);
 
   // Register each route. Schemas carrying `.meta({ id })` — including the
   // shared `ProblemDetails` — are auto-registered as reusable components and
   // referenced via `$ref`, so no explicit per-schema registration is needed.
   for (const contract of options.routes) {
-    registry.registerPath(toRouteConfig(contract));
+    assertSupportedResponseHeaders(contract.response);
+    assertResponseCategories(contract.response);
+    registry.registerPath(toRouteConfig(contract, registry, names));
   }
 
   return new OpenApiGeneratorV3(registry.definitions, {
@@ -100,7 +170,13 @@ export const readSchemaId = (schema: ZodType): string | undefined => {
  * @param root The schema tree to scan.
  * @returns Every named schema discovered (the root included, if named).
  */
-export const collectNamedSchemas = (root: ZodType): readonly ZodType[] => {
+export const collectNamedSchemas = (root: ZodType): readonly ZodType[] =>
+  collectSchemas(root, (schema) => readSchemaId(schema) !== undefined);
+
+const collectSchemas = (
+  root: ZodType,
+  select: (schema: ZodType) => boolean,
+): readonly ZodType[] => {
   const result: ZodType[] = [];
   const visited = new Set<object>();
 
@@ -108,8 +184,7 @@ export const collectNamedSchemas = (root: ZodType): readonly ZodType[] => {
     if (!isZodLike(schema) || visited.has(schema as object)) return;
     visited.add(schema as object);
 
-    const id = readSchemaId(schema as ZodType);
-    if (id !== undefined) result.push(schema as ZodType);
+    if (select(schema as ZodType)) result.push(schema as ZodType);
 
     // Access Zod v4 internal `_zod.def`.
     const _zod = (schema as Record<string, unknown>)._zod as
@@ -127,20 +202,23 @@ export const collectNamedSchemas = (root: ZodType): readonly ZodType[] => {
     if (shape !== undefined && typeof shape === "object") {
       for (const child of Object.values(shape)) visit(child);
     }
-
-    // ZodPipe / transform – traverse the input side.
-    if (isZodLike(def.in)) visit(def.in);
-    // ZodOptional, ZodNullable, ZodDefault – traverse inner type.
-    if (isZodLike(def.innerType)) visit(def.innerType);
-    // ZodArray – traverse element schema.
-    if (isZodLike(def.element)) visit(def.element);
-    // ZodUnion / ZodDiscriminatedUnion – traverse all options.
-    if (Array.isArray(def.options)) {
-      for (const opt of def.options) visit(opt);
-    }
-    // ZodIntersection – traverse both sides.
-    if (isZodLike(def.left)) visit(def.left);
-    if (isZodLike(def.right)) visit(def.right);
+    for (const key of [
+      "catchall",
+      "in",
+      "out",
+      "innerType",
+      "element",
+      "rest",
+      "keyType",
+      "valueType",
+      "left",
+      "right",
+    ])
+      visit(def[key]);
+    if (def.type === "lazy") visit(_zod?.innerType);
+    if (Array.isArray(def.items)) for (const item of def.items) visit(item);
+    if (Array.isArray(def.options))
+      for (const option of def.options) visit(option);
   };
 
   visit(root);
@@ -184,58 +262,180 @@ const responseDescription = (
   return HTTP_STATUS_TEXTS[status] ?? `HTTP ${status}`;
 };
 
-const toRouteConfig = (contract: AnyRouteContract): RouteConfig => {
-  const responses: RouteConfig["responses"] = {};
+const standardPatterns: Record<string, RegExp> = {
+  date: z.core.regexes.date,
+  "date-time": z.core.regexes.datetime({}),
+  email: z.core.regexes.email,
+  ipv4: z.core.regexes.ipv4,
+  ipv6: z.core.regexes.ipv6,
+  uuid: z.core.regexes.uuid(),
+};
 
-  for (const [statusStr, entry] of Object.entries(contract.response)) {
-    const status = Number(statusStr);
-    const typedEntry = entry as ResponseEntry;
+type ResponseSchemaOverride = NonNullable<
+  z.core.ToJSONSchemaParams["override"]
+>;
 
-    if (isRedirectEntry(typedEntry)) {
-      const redirectHeaders = typedEntry.headers
-        ? Object.fromEntries(
-            Object.entries(typedEntry.headers).map(([name, def]) => [
-              name,
-              {
-                schema: def.schema,
-                ...(def.description !== undefined
-                  ? { description: def.description }
-                  : {}),
-              },
-            ]),
-          )
-        : undefined;
-      (responses as Record<string, unknown>)[statusStr] = {
-        description: responseDescription(
-          status,
-          typedEntry,
-          contract.operationId,
-        ),
-        ...(redirectHeaders !== undefined ? { headers: redirectHeaders } : {}),
-      };
+const omitStandardPattern: ResponseSchemaOverride = ({
+  jsonSchema,
+  zodSchema,
+}) => {
+  const { bag, def } = zodSchema._zod;
+  if (
+    def.type !== "string" ||
+    !jsonSchema.format ||
+    z.globalRegistry.get(zodSchema)?.pattern !== undefined
+  )
+    return;
+  const standard = standardPatterns[jsonSchema.format];
+  const patterns = (bag as z.core.$ZodString["_zod"]["bag"]).patterns;
+  if (
+    !standard ||
+    jsonSchema.pattern !== standard.source ||
+    patterns?.size !== 1
+  )
+    return;
+  const pattern = patterns.values().next().value;
+  if (
+    pattern?.flags === standard.flags &&
+    !def.checks?.some(
+      ({ _zod: { def: check } }) =>
+        "format" in check && check.format === "regex",
+    )
+  )
+    delete jsonSchema.pattern;
+};
+
+const compactResponseSchema: ResponseSchemaOverride = (context) => {
+  const { jsonSchema, zodSchema } = context;
+  if (zodSchema._zod.def.type === "string") {
+    omitStandardPattern(context);
+    return;
+  }
+  const { bag, def } = zodSchema._zod;
+  const metadata = z.globalRegistry.get(zodSchema);
+  // OpenAPI defaults to allowing extra properties. Omit Zod's implicit
+  // closure for strip objects, but keep explicit strictness and catchalls.
+  if (
+    jsonSchema.additionalProperties === true ||
+    (jsonSchema.additionalProperties === false &&
+      def.type === "object" &&
+      !def.catchall &&
+      metadata?.additionalProperties === undefined)
+  )
+    delete jsonSchema.additionalProperties;
+
+  if (
+    def.type === "number" &&
+    bag.format === "safeint" &&
+    jsonSchema.maximum === Number.MAX_SAFE_INTEGER &&
+    jsonSchema.exclusiveMaximum !== true &&
+    metadata?.maximum === undefined &&
+    !def.checks?.some((check) => check._zod.def.check === "less_than")
+  )
+    delete jsonSchema.maximum;
+};
+
+/** Generate output JSON Schema without executing response decoders. */
+const responseOutput = (
+  schema: z.ZodObject,
+  registry: OpenAPIRegistry,
+  operationId: string,
+  status: string,
+  part: "body" | "headers",
+  { inputNames, outputNames, reservedNames }: ComponentNames,
+) => {
+  const output = (() => {
+    try {
+      return z.toJSONSchema(schema, {
+        io: "output",
+        override: compactResponseSchema,
+        target: "openapi-3.0",
+      });
+    } catch (error) {
+      throw new Error(
+        `Cannot document output ${part} for ${operationId} (${status}): ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  })();
+  const required = new Set(output.required ?? []);
+  const properties = output.properties ?? {};
+  if (!output.definitions) return { properties, required };
+
+  const named = new Set(collectNamedSchemas(schema).map(readSchemaId));
+  const definitions = Object.entries(output.definitions);
+  const names = new Map<string, string>();
+  for (const [id] of definitions) {
+    if (!named.has(id)) {
+      names.set(id, allocateName(id, reservedNames));
       continue;
     }
-
-    const schema = getEntrySchema(typedEntry);
-    const description = responseDescription(
-      status,
-      typedEntry,
-      contract.operationId,
-    );
-
-    if (status >= 200 && status < 300) {
-      responses[statusStr] = {
-        content: { "application/json": { schema } },
-        description,
-      };
-    } else {
-      responses[statusStr] = {
-        content: { "application/problem+json": { schema } },
-        description,
-      };
+    let name = outputNames.get(id);
+    if (name === undefined) {
+      name = inputNames.has(id)
+        ? allocateName(`${id}Output`, reservedNames)
+        : id;
+      outputNames.set(id, name);
     }
+    names.set(id, name);
   }
+  const prefix = "#/definitions/";
+  const rewriteRefs = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) rewriteRefs(item);
+    } else if (typeof value === "object" && value !== null) {
+      for (const [key, child] of Object.entries(value)) {
+        if (
+          key === "$ref" &&
+          typeof child === "string" &&
+          child.startsWith(prefix)
+        ) {
+          const name = names.get(child.slice(prefix.length));
+          if (name !== undefined)
+            (value as Record<string, unknown>)[key] =
+              `#/components/schemas/${name}`;
+        } else rewriteRefs(child);
+      }
+    }
+  };
+  for (const [id, definition] of definitions) {
+    rewriteRefs(definition);
+    registry.registerComponent(
+      "schemas",
+      names.get(id) ?? id,
+      definition as never,
+    );
+  }
+  rewriteRefs(properties);
+  return { properties, required };
+};
 
+const responseHeaders = (
+  schema: z.ZodObject,
+  registry: OpenAPIRegistry,
+  operationId: string,
+  status: string,
+  names: ComponentNames,
+): Exclude<ResponseConfig["headers"], undefined | z.ZodObject> => {
+  const { properties, required } = responseOutput(
+    schema,
+    registry,
+    operationId,
+    status,
+    "headers",
+    names,
+  );
+  return Object.fromEntries(
+    Object.entries(properties).map(([name, property]) => [
+      name,
+      { required: required.has(name), schema: property as never },
+    ]),
+  );
+};
+
+const routeRequest = (
+  contract: AnyRouteContract,
+): NonNullable<RouteConfig["request"]> => {
   const request: NonNullable<RouteConfig["request"]> = {};
   if (contract.request.body) {
     request.body = {
@@ -246,13 +446,87 @@ const toRouteConfig = (contract: AnyRouteContract): RouteConfig => {
   if (contract.request.headers) request.headers = contract.request.headers;
   if (contract.request.path) request.params = contract.request.path;
   if (contract.request.query) request.query = contract.request.query;
+  return request;
+};
+
+const toRouteConfig = (
+  contract: AnyRouteContract,
+  registry: OpenAPIRegistry,
+  names: ComponentNames,
+): RouteConfig => {
+  const responses: RouteConfig["responses"] = {};
+
+  for (const [statusStr, entry] of Object.entries(contract.response)) {
+    const status = Number(statusStr);
+    const typedEntry = entry as ResponseEntry;
+
+    const declaredHeaders = getEntryHeaders(typedEntry);
+    const redirect = isRedirectEntry(typedEntry);
+    const headers = declaredHeaders
+      ? responseHeaders(
+          declaredHeaders,
+          registry,
+          contract.operationId,
+          statusStr,
+          names,
+        )
+      : undefined;
+    const description = responseDescription(
+      status,
+      typedEntry,
+      contract.operationId,
+    );
+    if (redirect) {
+      const redirectHeaders = headers ?? {};
+      const key =
+        Object.keys(redirectHeaders).find(
+          (name) => name.toLowerCase() === "location",
+        ) ?? "location";
+      const declared = redirectHeaders[key];
+      const nonEmpty = { minLength: 1, type: "string" } as const;
+      redirectHeaders[key] = {
+        required: true,
+        schema:
+          declared && "schema" in declared && declared.schema
+            ? { allOf: [declared.schema, nonEmpty] as never }
+            : nonEmpty,
+      };
+      responses[statusStr] = { description, headers: redirectHeaders };
+      continue;
+    }
+    if (isNoBodyStatus(status)) {
+      responses[statusStr] = { description, ...(headers ? { headers } : {}) };
+      continue;
+    }
+    const schema = getEntrySchema(typedEntry);
+    const bodySchema =
+      status >= 200 && status < 300
+        ? responseOutput(
+            z.object({ body: schema }),
+            registry,
+            contract.operationId,
+            statusStr,
+            "body",
+            names,
+          ).properties.body
+        : schema;
+    responses[statusStr] = {
+      content: {
+        [status >= 200 && status < 300
+          ? "application/json"
+          : "application/problem+json"]: { schema: bodySchema as never },
+      },
+      description,
+      ...(headers ? { headers } : {}),
+    };
+  }
 
   return {
     description: contract.description,
     method: methodToOpenApi[contract.method],
     operationId: contract.operationId,
     path: contract.path,
-    request,
+    request: routeRequest(contract),
     responses,
     security: contract.security?.map((s) =>
       Object.fromEntries(Object.entries(s).map(([k, v]) => [k, [...v]])),

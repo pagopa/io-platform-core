@@ -78,12 +78,12 @@ describe("createHttpHandler", () => {
 
   it("maps a use-case error to its HTTP status without calling onSuccess", async () => {
     const app = Fastify();
-    let called = false;
+    let hasCalledOnSuccess = false;
     const handler = createHttpHandler(
       async () => err(new NotFoundError("User", "1")),
       emptyValidator,
       async (output, reply) => {
-        called = true;
+        hasCalledOnSuccess = true;
         return reply.code(200).send(output);
       },
       { typeBaseUrl: "https://errors.example/" },
@@ -95,7 +95,7 @@ describe("createHttpHandler", () => {
     expect(res.statusCode).toBe(404);
     expect(res.json().title).toBe("Not Found");
     expect(res.json().type).toBe("https://errors.example/not-found");
-    expect(called).toBe(false);
+    expect(hasCalledOnSuccess).toBe(false);
 
     await app.close();
   });

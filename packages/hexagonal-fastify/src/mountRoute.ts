@@ -1,5 +1,6 @@
 import type {
   ContextualInputMapper,
+  DefaultSuccessOutput,
   EnsureErrorResponsePayloads,
   EnsureHttpMiddlewareSequence,
   EnsureResponseCoversErrors,
@@ -8,12 +9,11 @@ import type {
   HttpMiddlewareErrors,
   HttpMiddlewareSequence,
   HttpRequestPayload,
-  RedirectEntry,
-  ResponseEntry,
+  ParamObjectSchema,
   ResponseMap,
   RouteContract,
   RouteRequestSchemas,
-  SuccessSchemaFromMap,
+  SuccessResponseFromMap,
   SuccessStatusFromMap,
   WireRequest,
 } from "@pagopa/hexagonal-core/adapters";
@@ -23,29 +23,31 @@ import type {
   UseCase,
 } from "@pagopa/hexagonal-core/domain/ports";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { z, ZodType } from "zod";
+import type { ZodType } from "zod";
 
 import {
+  assertResponseCategories,
+  assertSupportedResponseHeaders,
   createHttpRequestPayloadValidator,
   executeHttpRequestPipeline,
+  getEntryHeaders,
   getEntrySchema,
   isNoBodyStatus,
   isRedirectEntry,
   isSuccessStatus,
 } from "@pagopa/hexagonal-core/adapters";
 import { GenericError } from "@pagopa/hexagonal-core/domain/errors";
+import { validateHeaderName, validateHeaderValue } from "node:http";
 import { z as zod } from "zod";
 
 import {
   ErrorResponderConfig,
   sendContractErrorResponse,
-  sendErrorResponse,
 } from "./errorResponder.js";
 import {
   createHttpHandlerFromExecution,
   type ErrorResponder,
   type SuccessResponder,
-  type SuccessStatusCode,
 } from "./httpHandlerBuilder.js";
 import { fastifyExtractPayload } from "./validator/fastifyRequestValidator.js";
 
@@ -57,30 +59,92 @@ const fastifyMethod = {
   put: "PUT",
 } as const;
 
-/** A success entry resolved from a response map: its status and optional schema. */
-interface ResolvedSuccessEntry {
-  isRedirect: boolean;
-  schema: undefined | ZodType;
-  status: SuccessStatusCode;
+const enum SuccessKind {
+  Body = "body",
+  NoContent = "no-content",
+  Redirect = "redirect",
 }
 
-/**
- * Body type the use case (or the output mapper) must produce for a contract's
- * success response. A redirect entry carries no body but needs a target URL, so
- * it forces a `string` (used as the `Location` header). Other no-body entries
- * carry no schema, collapsing to `undefined`; otherwise it is the `z.input` of
- * the success schema.
- */
-type SuccessBodyInput<Resp extends ResponseMap> =
-  SuccessEntryOf<Resp> extends RedirectEntry
-    ? string
-    : [SuccessSchemaFromMap<Resp>] extends [never]
-      ? undefined
-      : z.input<SuccessSchemaFromMap<Resp>>;
+type DefaultOutput<R extends ResponseMap> = [SuccessStatusFromMap<R>] extends [
+  never,
+]
+  ? unknown // Contracts without successes are rejected at mount time.
+  : DefaultSuccessOutput<R>;
 
-/** The response-map entry associated with the contract's success status. */
-type SuccessEntryOf<Resp extends ResponseMap> =
-  Resp[SuccessStatusFromMap<Resp>];
+type EnsureDeclaredHeaders<R extends ResponseMap, M> =
+  ExtraHeaderKeys<R, M> extends infer K extends PropertyKey
+    ? [K] extends [never]
+      ? unknown
+      : Readonly<
+          Record<
+            `ERROR_TS: outputMapper returns undeclared response header ${K extends number | string ? K : "(symbol)"}`,
+            never
+          >
+        >
+    : never;
+
+type ExtraHeaderKeys<R extends ResponseMap, M> = M extends {
+  headers?: infer H;
+  status: infer S;
+}
+  ? S extends SuccessStatusFromMap<R>
+    ? H extends object
+      ? Exclude<
+          keyof H,
+          keyof NonNullable<
+            Extract<SuccessResponseFromMap<R>, { status: S }>["headers"]
+          >
+        >
+      : never
+    : never
+  : never;
+
+/** A declared success entry indexed by status. */
+type ResolvedSuccessEntry = {
+  hasDuplicateHeaders: boolean;
+  headerNames: Map<string, string>;
+  headerSchema: ParamObjectSchema | undefined;
+  status: number;
+} & (
+  | { kind: SuccessKind.Body; schema: ZodType }
+  | { kind: SuccessKind.NoContent }
+  | { kind: SuccessKind.Redirect; locationKey: string }
+);
+
+interface RouteSpec<
+  Req extends RouteRequestSchemas,
+  Resp extends ResponseMap,
+  I extends object,
+  O,
+  E extends BaseError,
+  Middlewares extends HttpMiddlewareSequence,
+> {
+  contract: NoInfer<
+    EnsureErrorResponsePayloads<Resp> & EnsureValidationErrorDeclared<Req, Resp>
+  > &
+    RouteContract<Req, Resp>;
+  inputMapper: ContextualInputMapper<
+    WireRequest<Req>,
+    HttpMiddlewareContext<NoInfer<Middlewares>>,
+    I
+  >;
+  middlewares?: Middlewares &
+    NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>;
+  useCase: NoInfer<
+    EnsureResponseCoversErrors<E | HttpMiddlewareErrors<Middlewares>, Resp>
+  > &
+    UseCase<I, O, E>;
+}
+
+type WithoutOutputMapper<R extends ResponseMap> = ([DefaultOutput<R>] extends [
+  never,
+]
+  ? {
+      readonly "ERROR_TS: outputMapper is required because this contract has no compatible default response": never;
+    }
+  : unknown) & {
+  outputMapper?: never;
+};
 
 /**
  * Builds the Zod schema validated against the decomposed request. Missing parts
@@ -98,126 +162,202 @@ const buildWireSchema = (request: RouteRequestSchemas) =>
 const toFastifyPath = (path: string): string =>
   path.replace(/\{([^{}]+)\}/g, ":$1");
 
-/**
- * Resolves the single success entry of a response map. Both 2xx codes and the
- * supported redirects (`301`/`302`) count as success; a redirect (or any
- * no-body) entry resolves to an `undefined` schema.
- *
- * @throws when the contract declares no success response, or more than one.
- */
-const resolveSuccessEntry = (response: ResponseMap): ResolvedSuccessEntry => {
-  const matches: ResolvedSuccessEntry[] = [];
-
+/** Resolve all successes without selecting one by declaration order. */
+const resolveSuccessEntries = (
+  response: ResponseMap,
+): Map<number, ResolvedSuccessEntry> => {
+  const matches = new Map<number, ResolvedSuccessEntry>();
   for (const [key, entry] of Object.entries(response)) {
     const status = Number(key);
-    if (!isSuccessStatus(status)) continue;
-
-    const typedEntry = entry as ResponseEntry;
-    const redirect = isRedirectEntry(typedEntry);
-    matches.push({
-      isRedirect: redirect,
-      schema: redirect ? undefined : getEntrySchema(typedEntry),
-      status: status as SuccessStatusCode,
-    });
+    if (isSuccessStatus(status)) {
+      const headerSchema = getEntryHeaders(entry);
+      const headerNames = new Map<string, string>();
+      let hasDuplicateHeaders = false;
+      for (const name of Object.keys(headerSchema?.shape ?? {})) {
+        const lower = name.toLowerCase();
+        if (headerNames.has(lower)) hasDuplicateHeaders = true;
+        headerNames.set(lower, name);
+      }
+      matches.set(status, {
+        hasDuplicateHeaders,
+        headerNames,
+        headerSchema,
+        status,
+        ...(isRedirectEntry(entry)
+          ? {
+              kind: SuccessKind.Redirect,
+              locationKey: headerNames.get("location") ?? "location",
+            }
+          : isNoBodyStatus(status)
+            ? { kind: SuccessKind.NoContent }
+            : { kind: SuccessKind.Body, schema: getEntrySchema(entry) }),
+      });
+    }
   }
-
-  if (matches.length === 0) {
+  if (matches.size === 0) {
     throw new Error(
-      "mountFastifyRoute: no success entry found in response map. " +
-        "Add a 200/201/202/204/301/302 entry to the contract response.",
+      "mountFastifyRoute: no success entry found in response map.",
     );
   }
-  if (matches.length > 1) {
-    throw new Error(
-      "mountFastifyRoute: multiple success entries found in response map " +
-        `(${matches.map((m) => m.status).join(", ")}). ` +
-        "A contract must declare exactly one success response.",
-    );
-  }
-
-  return matches[0];
+  return matches;
 };
 
-/**
- * Builds the success responder: applies the optional output mapper, then — when
- * a body schema is present and the status carries a body — encodes the result
- * against the success schema inside the mount. Encoding failures surface as a
- * 500 because an output that fails its own contract is a server-side bug.
- *
- * For a redirect entry the mapped value is the target URL: it is written to the
- * `Location` header and the body is stripped. A non-string (or empty) redirect
- * target surfaces as a 500, since an output that violates its own contract is a
- * server-side bug. Other no-body responses skip encoding and strip the body.
- */
-const buildSuccessResponder = <O, R>(
-  entry: ResolvedSuccessEntry,
-  outputMapper?: (output: O) => R,
-  onError: ErrorResponder = (reply, error) => sendErrorResponse(reply, error),
+const normalizeHeaders = (entry: ResolvedSuccessEntry, raw: unknown) => {
+  const isRedirect = entry.kind === SuccessKind.Redirect;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return undefined;
+  const inputs: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  for (const [key, value] of Object.entries(raw)) {
+    const lower = key.toLowerCase();
+    if (
+      seen.has(lower) ||
+      (!entry.headerNames.has(lower) && !(isRedirect && lower === "location"))
+    )
+      return undefined;
+    seen.add(lower);
+    inputs[entry.headerNames.get(lower) ?? "location"] = value;
+  }
+  const hasLocation = entry.headerNames.has("location");
+  const implicitLocation =
+    isRedirect && !hasLocation ? inputs.location : undefined;
+  if (isRedirect && !hasLocation) delete inputs.location;
+  return { hasLocation, implicitLocation, inputs };
+};
+
+const decodeHeaders = async (entry: ResolvedSuccessEntry, raw: unknown) => {
+  if (entry.hasDuplicateHeaders) return undefined;
+  const normalized = normalizeHeaders(entry, raw === undefined ? {} : raw);
+  if (!normalized) return undefined;
+  const { hasLocation, implicitLocation, inputs } = normalized;
+  const schema = entry.headerSchema;
+  let headers: Record<string, unknown> = inputs;
+  if (schema) {
+    const parsed = await schema.safeParseAsync(inputs);
+    if (!parsed.success) return undefined;
+    headers = parsed.data;
+  }
+  if (entry.kind === SuccessKind.Redirect) {
+    if (!hasLocation) headers.location = implicitLocation;
+    const location = Object.entries(headers).find(
+      ([key]) => key.toLowerCase() === "location",
+    )?.[1];
+    if (typeof location !== "string" || location.length === 0) return undefined;
+  }
+  const validated: Record<string, number | string | string[]> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined) continue;
+    if (
+      typeof value !== "string" &&
+      typeof value !== "number" &&
+      !(Array.isArray(value) && value.every((item) => typeof item === "string"))
+    )
+      return undefined;
+    validateHeaderName(key);
+    for (const item of Array.isArray(value) ? value : [value]) {
+      validateHeaderValue(key, String(item));
+    }
+    validated[key] = value;
+  }
+  return validated;
+};
+
+const buildDefaultMapper = (entries: Map<number, ResolvedSuccessEntry>) => {
+  const entry = entries.values().next().value;
+  if (entries.size !== 1 || !entry) {
+    throw new Error(
+      "mountFastifyRoute: multiple success entries require an output mapper.",
+    );
+  }
+  return (output: unknown) => {
+    if (entry.kind === SuccessKind.Redirect) {
+      if (typeof output !== "string" || output.length === 0) return undefined;
+      return { headers: { [entry.locationKey]: output }, status: entry.status };
+    }
+    return entry.kind === SuccessKind.NoContent
+      ? { status: entry.status }
+      : { body: output, status: entry.status };
+  };
+};
+
+const clearSuccessHeaders = (
+  reply: FastifyReply,
+  entries: Map<number, ResolvedSuccessEntry>,
+): void => {
+  for (const { headerNames, kind } of entries.values()) {
+    for (const key of headerNames.keys()) reply.removeHeader(key);
+    if (kind === SuccessKind.Redirect) reply.removeHeader("location");
+  }
+};
+
+/** Validate every success component before mutating the Fastify reply. */
+const buildSuccessResponder = <O>(
+  entries: Map<number, ResolvedSuccessEntry>,
+  outputMapper: ((output: O) => unknown) | undefined,
+  onError: ErrorResponder,
+  committedReplies: WeakSet<FastifyReply>,
 ): SuccessResponder<O> => {
-  const sendsBody = entry.schema !== undefined && !isNoBodyStatus(entry.status);
-  const schema = entry.schema;
+  const mapOutput = outputMapper ?? buildDefaultMapper(entries);
+  return async (output, reply) => {
+    const invalid = () =>
+      onError(reply, new GenericError("Output encoding failed."));
+    try {
+      const mapped = mapOutput(output);
+      if (!mapped || typeof mapped !== "object" || Array.isArray(mapped))
+        return invalid();
+      const description = mapped as {
+        body?: unknown;
+        headers?: unknown;
+        status?: unknown;
+      };
+      if (typeof description.status !== "number") return invalid();
+      const selected = entries.get(description.status);
+      if (!selected) return invalid();
+      const hasBody = "body" in description;
+      let body: unknown;
+      if (selected.kind === SuccessKind.Body) {
+        if (!hasBody) return invalid();
+        const result = await selected.schema.safeParseAsync(description.body);
+        if (!result.success) return invalid();
+        body = result.data;
+      } else if (hasBody) return invalid();
 
-  return async (output: O, reply: FastifyReply): Promise<FastifyReply> => {
-    const mapped = outputMapper ? outputMapper(output) : (output as unknown);
-
-    if (entry.isRedirect) {
-      if (typeof mapped !== "string" || mapped.length === 0) {
-        return onError(
-          reply,
-          new GenericError("Redirect location is missing or not a string."),
-        );
+      let headers;
+      if (
+        selected.kind === SuccessKind.Redirect ||
+        selected.headerSchema ||
+        description.headers !== undefined
+      ) {
+        headers = await decodeHeaders(selected, description.headers);
+        if (!headers) return invalid();
       }
-      return reply.code(entry.status).header("location", mapped).send();
+      committedReplies.add(reply);
+      reply.code(selected.status);
+      if (headers) {
+        for (const [key, value] of Object.entries(headers))
+          reply.header(key, value);
+      }
+      return selected.kind === SuccessKind.Body
+        ? reply.send(body)
+        : reply.send();
+    } catch {
+      if (committedReplies.delete(reply)) clearSuccessHeaders(reply, entries);
+      return invalid();
     }
-
-    if (!sendsBody || schema === undefined) {
-      return reply.code(entry.status).send();
-    }
-
-    const result = await schema["~standard"].validate(mapped);
-    if (result.issues) {
-      return onError(reply, new GenericError("Output encoding failed."));
-    }
-
-    return reply.code(entry.status).send(result.value);
   };
 };
 
 /**
- * Mounts a route contract on a Fastify instance, wiring together request
- * validation, the input mapper, the use case, the optional output mapper and
- * the success status code (derived from the single success key of the
- * contract's response map — a 2xx code or a `301`/`302` redirect).
+ * Mounts a route contract with validated request and success responses.
+ * An explicit output mapper returns a status-discriminated response; the
+ * default is available only for one success without extra required headers.
+ * All response components are validated before the reply is modified.
  *
- * This adapter is **registry-free**: it performs no OpenAPI registration. Pass
- * the same contracts to `buildOpenApiDocument` from `@pagopa/hexagonal-openapi`
- * to generate the spec.
- *
- * Execution flow on success: the use-case output is passed to `outputMapper`
- * (when provided), then the mapped value is encoded against the success schema
- * inside this mount. A redirect response sets the mapped `string` as the
- * `Location` header and strips the body; other no-body responses skip encoding
- * and strip the body.
- *
- * Compile-time guarantees enforced via the parameter types:
- *  1. with an `outputMapper`, its return type MUST equal `z.input` of the
- *     success schema (a `string` Location URL for a redirect, or `undefined`
- *     for a no-body response); without it, the use-case output MUST equal that
- *     type directly;
- *  2. every HTTP status the use case can fail with MUST appear as a key in
- *     `contract.response` (via {@link EnsureResponseCoversErrors});
- *  3. `inputMapper` receives the validated wire request shape derived from
- *     `contract.request` and must return the use-case input type. It also
- *     receives the context accumulated by the ordered middleware tuple;
- *  4. when `contract.request` validates any part (body/headers/path/query),
- *     `contract.response` MUST declare a `400` entry (via
- *     {@link EnsureValidationErrorDeclared}) — the adapter always emits `400`
- *     on a validation failure, so a validating contract without one would be
- *     inconsistent with the adapter's actual runtime behavior.
- *  5. every non-success response schema MUST accept and return RFC 7807
- *     Problem Details (via {@link EnsureErrorResponsePayloads}); runtime
- *     validation falls back to `500` if a contract is bypassed or a refinement
- *     rejects the mapped error payload.
+ * The adapter checks use-case and middleware error statuses against the
+ * contract in both directions, except for the adapter-owned validation status
+ * (`400`). Requests with schemas must declare `400`. Other error responses
+ * must also accept and return RFC 7807 Problem Details.
+ * `inputMapper` receives the validated request and accumulated middleware context.
  *
  * @typeParam Req Request schemas declared by the contract.
  * @typeParam Resp Response map declared by the contract.
@@ -234,25 +374,13 @@ export function mountFastifyRoute<
   const Resp extends ResponseMap,
   UseCaseInput extends object,
   O,
+  M extends SuccessResponseFromMap<Resp>,
   E extends BaseError = never,
   const Middlewares extends HttpMiddlewareSequence = readonly [],
 >(
   server: FastifyInstance,
-  spec: {
-    contract: NoInfer<EnsureErrorResponsePayloads<Resp>> &
-      NoInfer<EnsureValidationErrorDeclared<Req, Resp>> &
-      RouteContract<Req, Resp>;
-    inputMapper: (
-      req: WireRequest<Req>,
-      context: Readonly<HttpMiddlewareContext<NoInfer<Middlewares>>>,
-    ) => UseCaseInput;
-    middlewares?: Middlewares &
-      NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>;
-    outputMapper: (output: O) => SuccessBodyInput<Resp>;
-    useCase: NoInfer<
-      EnsureResponseCoversErrors<E | HttpMiddlewareErrors<Middlewares>, Resp>
-    > &
-      UseCase<UseCaseInput, O, E>;
+  spec: RouteSpec<Req, Resp, UseCaseInput, O, E, Middlewares> & {
+    outputMapper: ((output: O) => M) & NoInfer<EnsureDeclaredHeaders<Resp, M>>;
   },
   config?: ErrorResponderConfig,
 ): void;
@@ -264,21 +392,17 @@ export function mountFastifyRoute<
   const Middlewares extends HttpMiddlewareSequence = readonly [],
 >(
   server: FastifyInstance,
-  spec: {
-    contract: NoInfer<EnsureErrorResponsePayloads<Resp>> &
-      NoInfer<EnsureValidationErrorDeclared<Req, Resp>> &
-      RouteContract<Req, Resp>;
-    inputMapper: (
-      req: WireRequest<Req>,
-      context: Readonly<HttpMiddlewareContext<NoInfer<Middlewares>>>,
-    ) => UseCaseInput;
-    middlewares?: Middlewares &
-      NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>;
-    useCase: NoInfer<
-      EnsureResponseCoversErrors<E | HttpMiddlewareErrors<Middlewares>, Resp>
-    > &
-      UseCase<UseCaseInput, SuccessBodyInput<Resp>, E>;
-  },
+  spec: NoInfer<WithoutOutputMapper<Resp>> &
+    RouteSpec<
+      Req,
+      Resp,
+      UseCaseInput,
+      NoInfer<
+        [DefaultOutput<Resp>] extends [never] ? unknown : DefaultOutput<Resp>
+      >,
+      E,
+      Middlewares
+    >,
   config?: ErrorResponderConfig,
 ): void;
 export function mountFastifyRoute<
@@ -292,18 +416,22 @@ export function mountFastifyRoute<
   server: FastifyInstance,
   spec: {
     contract: RouteContract<Req, Resp>;
-    inputMapper: (
-      req: WireRequest<Req>,
-      context: Readonly<HttpMiddlewareContext<Middlewares>>,
-    ) => UseCaseInput;
+    inputMapper: ContextualInputMapper<
+      WireRequest<Req>,
+      HttpMiddlewareContext<NoInfer<Middlewares>>,
+      UseCaseInput
+    >;
     middlewares?: Middlewares &
       NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>;
-    outputMapper?: (output: O) => SuccessBodyInput<Resp>;
+    outputMapper?: (output: NoInfer<O>) => unknown;
     useCase: UseCase<UseCaseInput, O, E>;
   },
   config?: ErrorResponderConfig,
 ): void {
-  const successEntry = resolveSuccessEntry(spec.contract.response);
+  assertSupportedResponseHeaders(spec.contract.response);
+  assertResponseCategories(spec.contract.response);
+  const successEntries = resolveSuccessEntries(spec.contract.response);
+  const committedReplies = new WeakSet<FastifyReply>();
 
   const wire = buildWireSchema(spec.contract.request);
 
@@ -314,10 +442,11 @@ export function mountFastifyRoute<
   const onError: ErrorResponder = (reply, error) =>
     sendContractErrorResponse(reply, error, spec.contract.response, config);
 
-  const onSuccess = buildSuccessResponder<O, SuccessBodyInput<Resp>>(
-    successEntry,
+  const onSuccess = buildSuccessResponder<O>(
+    successEntries,
     spec.outputMapper,
     onError,
+    committedReplies,
   );
 
   const execute = (request: FastifyRequest) => {
@@ -356,6 +485,12 @@ export function mountFastifyRoute<
   );
 
   server.route({
+    errorHandler: (error, _request, reply) => {
+      if (committedReplies.delete(reply))
+        clearSuccessHeaders(reply, successEntries);
+      if (!("serialization" in error)) return reply.send(error);
+      return onError(reply, new GenericError("Output encoding failed."));
+    },
     handler,
     method: fastifyMethod[spec.contract.method],
     url: toFastifyPath(spec.contract.path),
