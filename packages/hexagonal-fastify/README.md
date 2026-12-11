@@ -28,7 +28,9 @@ pnpm add @pagopa/hexagonal-fastify @pagopa/hexagonal-core fastify zod neverthrow
   An optional `outputMapper` maps the use-case output to the success schema's
   input before encoding; redirect / no-body (`204`) responses strip the body.
   Optional `middlewares` run after Fastify parsing and before request-schema
-  validation; their append-only context is passed to `inputMapper`.
+  validation; their append-only context is passed to `inputMapper`. An
+  optional `logger` logs the errors returned by the use case (see
+  [Error logging](#error-logging)).
 - `createFastifyRequestValidator` / `fastifyExtractPayload` — bind the core
   Standard Schema validator to `FastifyRequest` (`path` from `request.params`).
 - `sendErrorResponse` — write a domain error as RFC 7807 problem+json (delegates
@@ -188,6 +190,45 @@ await app.listen({ port: 3000 });
 
 A request to `/users/1` returns `200` with the validated user; `/users/999`
 returns `404` with an `application/problem+json` body.
+
+## Error logging
+
+Pass a `Logger` (port from `@pagopa/hexagonal-core/domain/ports`) to
+`mountFastifyRoute` to enable automatic error logging. **Only the `use-case`
+stage is logged automatically today**; errors from other stages (middleware,
+request validation, and mappers) are not logged yet.
+
+Bind your own context (e.g. `component`) with `logger.with` before passing it:
+
+```ts
+mountFastifyRoute(app, {
+  contract,
+  inputMapper,
+  logger: logger.with({ component: "getUser" }),
+  useCase,
+});
+```
+
+### `stage: "use-case"`
+
+Both returned errors and thrown exceptions are logged on a child logger
+carrying `stage: "use-case"` in addition to the app context.
+
+- **Returned errors** are logged with `logDomainError` from
+  `@pagopa/hexagonal-core/adapters/logger`. Errors mapped to a `5xx` status
+  (including unknown kinds) are tracked as exceptions. The others are logged
+  as warnings with their `errorKind`. Export depends on the configured
+  telemetry and sampling policies.
+- **Thrown values** are tracked as exceptions. Native errors, including
+  errors from another Node.js VM context, are passed to the logger unchanged
+  to preserve their original stack. Other values are kept as the `cause` of a
+  new `Error`: primitives are converted to strings for the log message, while
+  objects and functions use a fixed message without invoking their string
+  conversion. The original value is rethrown unchanged to the HTTP handler.
+
+The logger is optional: **without it no automatic error logging is added**.
+When it is provided, there is no need to wrap the use case with a logging
+decorator.
 
 ## Architecture decisions
 

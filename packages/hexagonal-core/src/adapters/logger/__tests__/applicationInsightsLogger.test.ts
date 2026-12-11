@@ -106,6 +106,38 @@ describe("makeApplicationInsightsLogger", () => {
     );
   });
 
+  it("does not propagate a client.trackTrace failure from warn()", () => {
+    const trackTrace = vi.spyOn(client, "trackTrace").mockImplementation(() => {
+      throw new Error("trackTrace failed");
+    });
+    const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
+    const logger = makeApplicationInsightsLogger({ client });
+
+    expect(() => logger.warn("User not found")).not.toThrow();
+    expect(trackTrace).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      "Failed to send Application Insights telemetry (trackTrace).",
+    );
+  });
+
+  it("does not propagate a client.trackException failure from trackException()", () => {
+    const trackException = vi
+      .spyOn(client, "trackException")
+      .mockImplementation(() => {
+        throw new Error("trackException failed");
+      });
+    const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
+    const logger = makeApplicationInsightsLogger({ client });
+
+    expect(() =>
+      logger.trackException({ error: new Error("use case failed") }),
+    ).not.toThrow();
+    expect(trackException).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      "Failed to send Application Insights telemetry (trackException).",
+    );
+  });
+
   it("flush() awaits client.flush and tolerates its absence", async () => {
     const logger = makeApplicationInsightsLogger({ client });
 

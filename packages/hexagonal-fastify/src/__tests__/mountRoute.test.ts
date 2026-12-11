@@ -1,19 +1,24 @@
+import type { Logger } from "@pagopa/hexagonal-core/domain/ports";
+
 import {
   defineRoute,
   type EmptyHttpMiddlewareContext,
   type HttpRequestMiddleware,
   ProblemJson,
 } from "@pagopa/hexagonal-core/adapters";
+import { noopLogger } from "@pagopa/hexagonal-core/adapters/logger";
 import {
   AuthenticationError,
+  GenericError,
   NotFoundError,
 } from "@pagopa/hexagonal-core/domain/errors";
 import Fastify from "fastify";
-import { err, ok } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { mountFastifyRoute } from "../mountRoute.js";
+import { UNDESCRIBABLE_THROWN_VALUE_MESSAGE } from "../withUseCaseErrorLogging.js";
 
 const UserSchema = z.object({ id: z.string(), name: z.string() });
 
@@ -576,6 +581,161 @@ describe("mountFastifyRoute validation coverage", () => {
 
     expect(res.statusCode).toBe(400);
     expect(res.headers["content-type"]).toContain("application/problem+json");
+
+    await app.close();
+  });
+});
+
+describe("mountFastifyRoute use-case error logging", () => {
+  const makeSpyLogger = () => {
+    const warn = vi.fn();
+    const trackException = vi.fn();
+    const withContext = vi.fn();
+    const child: Logger = { ...noopLogger, trackException, warn };
+    const logger: Logger = {
+      ...noopLogger,
+      with: (context) => {
+        withContext(context);
+        return child;
+      },
+    };
+    return { logger, trackException, warn, withContext };
+  };
+
+  it("logs a 4xx use-case error as a warning on a stage child logger", async () => {
+    const { logger, trackException, warn, withContext } = makeSpyLogger();
+    const app = Fastify();
+    mountFastifyRoute(app, {
+      contract: getUserContract,
+      inputMapper: (req) => ({ id: req.path.id }),
+      logger,
+      useCase: async (input: { id: string }) =>
+        err(new NotFoundError("User", input.id)),
+    });
+
+    const res = await app.inject({ method: "GET", url: "/users/999" });
+
+    expect(res.statusCode).toBe(404);
+    expect(withContext).toHaveBeenCalledExactlyOnceWith({ stage: "use-case" });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "NotFoundError: Unable to find User: 999",
+      { errorKind: "NotFoundError" },
+    );
+    expect(trackException).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  it("tracks a GenericError use-case error as an exception", async () => {
+    const { logger, trackException, warn } = makeSpyLogger();
+    const app = Fastify();
+    const error = new GenericError("db down");
+    mountFastifyRoute(app, {
+      contract: defineRoute({
+        method: "get",
+        path: "/generic",
+        request: {},
+        response: { 200: UserSchema, 500: ProblemJson },
+      }),
+      inputMapper: () => ({}),
+      logger,
+      useCase: async () => err(error),
+    });
+
+    const res = await app.inject({ method: "GET", url: "/generic" });
+
+    expect(res.statusCode).toBe(500);
+    expect(trackException).toHaveBeenCalledExactlyOnceWith({
+      error,
+      properties: { errorKind: "GenericError" },
+    });
+    expect(warn).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  const thrownError = new Error("boom");
+
+  it.each([
+    ["an Error", () => thrownError, thrownError],
+    [
+      "a non-Error value",
+      () => "boom",
+      expect.objectContaining({ cause: "boom", message: "boom" }),
+    ],
+    [
+      "an object with a stateful toString",
+      () => {
+        let conversions = 0;
+        return { toString: () => `boom ${++conversions}` };
+      },
+      expect.objectContaining({ message: UNDESCRIBABLE_THROWN_VALUE_MESSAGE }),
+    ],
+  ])(
+    "tracks %s thrown by the use case and keeps the response unchanged",
+    async (_label, makeThrown, expectedError) => {
+      const { logger, trackException, warn } = makeSpyLogger();
+      const mount = (app: ReturnType<typeof Fastify>, withLogger: boolean) => {
+        const thrown = makeThrown();
+        const throwingUseCase = async (): Promise<
+          Result<{ id: string; name: string }, GenericError>
+        > => {
+          throw thrown;
+        };
+        mountFastifyRoute(app, {
+          contract: defineRoute({
+            method: "get",
+            path: "/throwing",
+            request: {},
+            response: { 200: UserSchema, 500: ProblemJson },
+          }),
+          inputMapper: () => ({}),
+          ...(withLogger ? { logger } : {}),
+          useCase: throwingUseCase,
+        });
+      };
+      const logged = Fastify();
+      const plain = Fastify();
+      mount(logged, true);
+      mount(plain, false);
+
+      const res = await logged.inject({ method: "GET", url: "/throwing" });
+      const baseline = await plain.inject({ method: "GET", url: "/throwing" });
+
+      await logged.close();
+      await plain.close();
+
+      expect(baseline.statusCode).toBe(500);
+      expect(res.statusCode).toBe(baseline.statusCode);
+      expect(res.headers["content-type"]).toBe(
+        baseline.headers["content-type"],
+      );
+      expect(res.body).toBe(baseline.body);
+      expect(trackException).toHaveBeenCalledExactlyOnceWith({
+        error: expectedError,
+      });
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not log a successful use case", async () => {
+    const { logger, trackException, warn } = makeSpyLogger();
+    const app = Fastify();
+    mountFastifyRoute(app, {
+      contract: getUserContract,
+      inputMapper: (req) => ({ id: req.path.id }),
+      logger,
+      useCase: async (input: { id: string }) =>
+        input.id === "1"
+          ? ok({ id: "1", name: "Alice" })
+          : err(new NotFoundError("User", input.id)),
+    });
+
+    const res = await app.inject({ method: "GET", url: "/users/1" });
+
+    expect(res.statusCode).toBe(200);
+    expect(warn).not.toHaveBeenCalled();
+    expect(trackException).not.toHaveBeenCalled();
 
     await app.close();
   });
