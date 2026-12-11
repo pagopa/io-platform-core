@@ -9,6 +9,7 @@ describe("noopLogger", () => {
     expect(noopLogger.warn("m")).toBeUndefined();
     expect(noopLogger.error("m")).toBeUndefined();
     expect(noopLogger.trackEvent({ name: "e" })).toBeUndefined();
+    expect(noopLogger.trackUnsampledEvent({ name: "e" })).toBeUndefined();
     expect(
       noopLogger.trackException({ error: new Error("x") }),
     ).toBeUndefined();

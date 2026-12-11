@@ -11,6 +11,7 @@ export const noopLogger: Logger = {
   info: () => undefined,
   trackEvent: () => undefined,
   trackException: () => undefined,
+  trackUnsampledEvent: () => undefined,
   warn: () => undefined,
   with: () => noopLogger,
 };
