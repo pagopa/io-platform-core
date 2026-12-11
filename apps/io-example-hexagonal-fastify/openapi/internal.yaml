@@ -657,7 +657,8 @@ paths:
                 properties:
                   status:
                     type: string
-                    const: accepted
+                    enum:
+                      - accepted
                   taskId:
                     $ref: "#/components/schemas/WidgetTaskId"
                 required:
