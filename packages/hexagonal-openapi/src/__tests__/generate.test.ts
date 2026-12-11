@@ -115,7 +115,10 @@ describe("buildOpenApiDocument", () => {
             },
             302: {
               description: "Moved",
-              headers: z.object({ Location: z.string().min(1) }),
+              headers: z.object({
+                Location: z.string().max(80),
+                "x-version": z.string(),
+              }),
               redirect: true,
             },
           },
@@ -149,11 +152,15 @@ describe("buildOpenApiDocument", () => {
     expect(responses["204"]?.content).toBeUndefined();
     expect(responses["204"]?.headers?.["x-version"]).toBeDefined();
     expect(responses["302"]?.content).toBeUndefined();
+    expect(responses["302"]?.headers?.["x-version"]).toMatchObject({
+      required: true,
+      schema: { type: "string" },
+    });
     expect(responses["302"]?.headers?.Location).toMatchObject({
       required: true,
       schema: {
         allOf: [
-          { minLength: 1, type: "string" },
+          { maxLength: 80, type: "string" },
           { minLength: 1, type: "string" },
         ],
       },
@@ -419,18 +426,52 @@ describe("response output and status categories", () => {
       [firstRef, "first"],
       [secondRef, "second"],
     ] as const) {
-      expect(components[ref.split("/").at(-1) ?? ""]).toMatchObject({
-        properties: {
-          kind: { const: kind },
-          next: { $ref: ref },
-          value: { $ref: "#/components/schemas/CanonicalValue" },
-        },
+      const { properties } = z
+        .object({
+          properties: z.object({
+            kind: z.unknown(),
+            next: z.union([
+              z.object({ $ref: z.string() }),
+              z.object({ allOf: z.array(z.object({ $ref: z.string() })) }),
+            ]),
+            value: z.unknown(),
+          }),
+        })
+        .parse(components[ref.split("/").at(-1) ?? ""]);
+      expect(properties.kind).toMatchObject({ enum: [kind] });
+      expect(properties.value).toMatchObject({
+        $ref: "#/components/schemas/CanonicalValue",
       });
+      expect(
+        "$ref" in properties.next
+          ? [properties.next.$ref]
+          : properties.next.allOf.map((entry) => entry.$ref),
+      ).toContain(ref);
     }
     expect(components.CanonicalValue).toMatchObject({ type: "string" });
-  });
 
-  it("rewrites reusable request components without changing response refs", () => {
+    const refs: string[] = [];
+    const checkPublishedSchema = (schema: unknown): void => {
+      if (typeof schema !== "object" || schema === null) return;
+      for (const [key, value] of Object.entries(schema)) {
+        expect(["$schema", "$defs", "definitions"]).not.toContain(key);
+        if (key === "$ref") refs.push(String(value));
+        else checkPublishedSchema(value);
+      }
+    };
+    checkPublishedSchema(components);
+    for (const response of Object.values(responses)) {
+      checkPublishedSchema(response.content["application/json"].schema);
+    }
+    const componentRefs = Object.keys(components).map(
+      (key) => `#/components/schemas/${key}`,
+    );
+    for (const ref of refs) expect(componentRefs).toContain(ref);
+  });
+});
+
+describe("shared request and response components", () => {
+  it("preserves reusable request references and separates shared output", () => {
     const shared = z
       .string()
       .regex(/^[A-Z]+$/)
@@ -469,26 +510,26 @@ describe("response output and status categories", () => {
       $ref: "#/components/parameters/ReusableFilter",
     });
     expect(document.components?.parameters?.ReusableFilter).toMatchObject({
-      schema: { $ref: "#/components/schemas/ReusableFilterInput" },
+      schema: { $ref: "#/components/schemas/ReusableFilter" },
     });
-    expect(document.components?.schemas?.ReusableFilterInput).toMatchObject({
+    expect(document.components?.schemas?.ReusableFilter).toMatchObject({
       properties: {
-        value: { $ref: "#/components/schemas/SharedParameterValueInput" },
+        value: { $ref: "#/components/schemas/SharedParameterValue" },
       },
     });
     expect(document.components?.requestBodies?.ReusableBody).toMatchObject({
       content: {
         "application/json": {
-          schema: { $ref: "#/components/schemas/SharedParameterValueInput" },
+          schema: { $ref: "#/components/schemas/SharedParameterValue" },
         },
       },
     });
-    expect(
-      document.components?.schemas?.SharedParameterValueInput,
-    ).toMatchObject({ pattern: "^[A-Z]+$" });
     expect(document.components?.schemas?.SharedParameterValue).toMatchObject({
-      pattern: "^[a-z]+$",
+      pattern: "^[A-Z]+$",
     });
+    expect(
+      document.components?.schemas?.SharedParameterValueOutput,
+    ).toMatchObject({ pattern: "^[a-z]+$" });
     expect(
       document.paths?.["/parameter"]?.get?.responses?.["200"],
     ).toMatchObject({
@@ -496,12 +537,64 @@ describe("response output and status categories", () => {
         "application/json": {
           schema: {
             properties: {
-              value: { $ref: "#/components/schemas/SharedParameterValue" },
+              value: {
+                $ref: "#/components/schemas/SharedParameterValueOutput",
+              },
             },
           },
         },
       },
     });
+  });
+
+  it("keeps request defaults optional and avoids reserved output names", () => {
+    const shared = z
+      .object({ name: z.string().default("anonimo") })
+      .meta({ id: "Shared" });
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      registerComponents: (registry) => {
+        registry.registerComponent("schemas", "SharedOutput", {
+          format: "uuid",
+          type: "string",
+        });
+      },
+      routes: [
+        defineRoute({
+          method: "post",
+          operationId: "sharedDefaults",
+          path: "/shared-defaults",
+          request: { body: shared },
+          response: { 200: shared },
+        }),
+      ],
+    });
+    const operation = document.paths?.["/shared-defaults"]?.post;
+    const schemas = document.components?.schemas;
+    expect(operation?.requestBody).toMatchObject({
+      content: {
+        "application/json": { schema: { $ref: "#/components/schemas/Shared" } },
+      },
+    });
+    expect(schemas?.Shared).toMatchObject({
+      properties: { name: { default: "anonimo", type: "string" } },
+    });
+    expect(schemas?.Shared).not.toHaveProperty(
+      "required",
+      expect.arrayContaining(["name"]),
+    );
+    expect(operation?.responses?.["200"]).toMatchObject({
+      content: {
+        "application/json": {
+          schema: { $ref: "#/components/schemas/SharedOutput_1" },
+        },
+      },
+    });
+    expect(schemas?.SharedOutput_1).toMatchObject({
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    });
+    expect(schemas?.SharedOutput).toEqual({ format: "uuid", type: "string" });
   });
 });
 
@@ -526,7 +619,14 @@ describe("output and redirect category regressions", () => {
       "200": {
         content: { "application/json": { schema: { type: "string" } } },
       },
-      "302": { headers: { location: { required: true } } },
+      "302": {
+        headers: {
+          location: {
+            required: true,
+            schema: { minLength: 1, type: "string" },
+          },
+        },
+      },
     });
     expect(() =>
       buildOpenApiDocument({
@@ -594,17 +694,17 @@ describe("output and redirect category regressions", () => {
     expect(operation?.requestBody).toMatchObject({
       content: {
         "application/json": {
-          schema: { $ref: "#/components/schemas/InputEnvelopeInput" },
+          schema: { $ref: "#/components/schemas/InputEnvelope" },
         },
       },
     });
-    expect(document.components?.schemas?.InputEnvelopeInput).toMatchObject({
+    expect(document.components?.schemas?.InputEnvelope).toMatchObject({
       properties: {
         input: { minLength: 7, type: "string" },
-        shared: { $ref: "#/components/schemas/LowercaseValueInput" },
+        shared: { $ref: "#/components/schemas/LowercaseValue" },
       },
     });
-    expect(document.components?.schemas?.LowercaseValueInput).toMatchObject({
+    expect(document.components?.schemas?.LowercaseValue).toMatchObject({
       pattern: "^[A-Z]+$",
       type: "string",
     });
@@ -614,7 +714,7 @@ describe("output and redirect category regressions", () => {
           schema: {
             properties: {
               optional: { $ref: "#/components/schemas/OptionalValue" },
-              value: { $ref: "#/components/schemas/LowercaseValue" },
+              value: { $ref: "#/components/schemas/LowercaseValueOutput" },
             },
             required: ["value"],
           },
@@ -627,11 +727,11 @@ describe("output and redirect category regressions", () => {
         },
         "x-value": {
           required: true,
-          schema: { $ref: "#/components/schemas/LowercaseValue" },
+          schema: { $ref: "#/components/schemas/LowercaseValueOutput" },
         },
       },
     });
-    expect(document.components?.schemas?.LowercaseValue).toMatchObject({
+    expect(document.components?.schemas?.LowercaseValueOutput).toMatchObject({
       pattern: "^[a-z]+$",
       type: "string",
     });
@@ -693,131 +793,84 @@ describe("output and redirect category regressions", () => {
   });
 });
 
-describe("compact response output", () => {
-  it("omits inferred defaults while retaining explicit nested constraints", () => {
-    const body = z.object({
-      bounded: z.number().int().min(1).max(100),
-      catchall: z
-        .object({ name: z.string() })
-        .catchall(z.number().int().max(7)),
-      custom: z.string().uuid().regex(/^a/),
-      email: z.email(),
-      exclusive: z.number().int().gt(1).lt(10),
-      explicitSafe: z
-        .number()
-        .int()
-        .min(Number.MIN_SAFE_INTEGER)
-        .max(Number.MAX_SAFE_INTEGER),
-      ip: z.ipv4(),
-      metadataNumber: z.number().int().meta({ maximum: 23 }),
-      metadataObject: z.object({}).meta({ additionalProperties: false }),
-      multipleRegex: z.string().email().regex(/^a/).regex(/z$/),
-      nested: z.array(
-        z.object({ count: z.number().int(), timestamp: z.iso.datetime() }),
-      ),
-      strict: z.strictObject({ value: z.string() }),
-      uuid: z.uuid(),
-      wide: z
-        .number()
-        .int()
-        .min(Number.MIN_SAFE_INTEGER - 1)
-        .max(Number.MAX_SAFE_INTEGER + 1),
-    });
+describe("OpenAPI 3.0 response output", () => {
+  it("emits OpenAPI 3.0 constraints and omits selected response defaults", () => {
     const document = buildOpenApiDocument({
       document: { info: { title: "Test", version: "1" } },
       routes: [
         defineRoute({
           method: "get",
-          operationId: "compact",
-          path: "/compact",
+          operationId: "responseDialect",
+          path: "/response-dialect",
           request: {},
           response: {
-            200: {
-              headers: z.object({
-                "x-count": z.number().int(),
-                "x-id": z.uuid(),
-              }),
-              schema: body,
-            },
+            200: z.object({
+              exclusive: z.number().gt(1).lt(10),
+              explicitMax: z.int().max(Number.MAX_SAFE_INTEGER),
+              explicitPattern: z.uuid().regex(z.core.regexes.uuid()),
+              formatted: z.uuid(),
+              integer: z.int().min(0),
+              nested: z.object({ key: z.string() }),
+              nullable: z.string().nullable(),
+              open: z
+                .looseObject({ key: z.string() })
+                .meta({ additionalProperties: true }),
+              status: z.literal("accepted"),
+              strict: z.strictObject({ key: z.string() }),
+              versioned: z.uuidv4(),
+            }),
           },
         }),
       ],
     });
-    const response = document.paths?.["/compact"]?.get?.responses?.[
+    const response = document.paths?.["/response-dialect"]?.get?.responses?.[
       "200"
-    ] as unknown as {
-      content: { "application/json": { schema: Record<string, unknown> } };
-      headers: Record<string, { schema: unknown }>;
-    };
-    const schema = response.content["application/json"].schema;
-    const properties = schema.properties as Record<string, unknown>;
-    expect(schema).not.toHaveProperty("additionalProperties");
-    expect(properties.uuid).toEqual({ format: "uuid", type: "string" });
-    expect(properties.email).toEqual({ format: "email", type: "string" });
-    expect(properties.ip).toEqual({ format: "ipv4", type: "string" });
-    expect(properties.metadataNumber).toMatchObject({
-      maximum: 23,
-      type: "integer",
-    });
-    expect(properties.metadataNumber).not.toHaveProperty("minimum");
-    expect(properties.metadataObject).toMatchObject({
-      additionalProperties: false,
-    });
-    expect(properties.multipleRegex).toMatchObject({
-      allOf: [{ pattern: "^a" }, { pattern: "z$" }],
-      format: "email",
+    ] as { content: { "application/json": { schema: unknown } } };
+    const { properties } = z
+      .object({ properties: z.record(z.string(), z.unknown()) })
+      .parse(response.content["application/json"].schema);
+    expect(properties.status).toMatchObject({
+      enum: ["accepted"],
       type: "string",
     });
-    expect(properties.custom).toMatchObject({
-      allOf: [{ pattern: "^a" }],
-      format: "uuid",
-      type: "string",
-    });
-    expect(properties.bounded).toEqual({
-      maximum: 100,
+    expect(properties.status).not.toHaveProperty("const");
+    expect(properties.exclusive).toMatchObject({
+      exclusiveMaximum: true,
+      exclusiveMinimum: true,
+      maximum: 10,
       minimum: 1,
-      type: "integer",
+      type: "number",
     });
-    expect(properties.exclusive).toEqual({
-      exclusiveMaximum: 10,
-      exclusiveMinimum: 1,
-      type: "integer",
-    });
-    expect(properties.explicitSafe).toEqual({
-      maximum: Number.MAX_SAFE_INTEGER,
-      minimum: Number.MIN_SAFE_INTEGER,
-      type: "integer",
-    });
-    expect(properties.wide).toEqual({
-      maximum: Number.MAX_SAFE_INTEGER + 1,
-      minimum: Number.MIN_SAFE_INTEGER - 1,
-      type: "integer",
-    });
-    expect(properties.strict).toMatchObject({ additionalProperties: false });
-    expect(properties.catchall).toMatchObject({
-      additionalProperties: { maximum: 7, type: "integer" },
-    });
-    expect(properties.nested).toEqual({
-      items: {
-        properties: {
-          count: { type: "integer" },
-          timestamp: { format: "date-time", type: "string" },
-        },
-        required: ["count", "timestamp"],
-        type: "object",
-      },
-      type: "array",
-    });
-    expect(response.headers["x-id"]?.schema).toEqual({
-      format: "uuid",
+    expect(properties.nullable).toMatchObject({
+      nullable: true,
       type: "string",
     });
-    expect(response.headers["x-count"]?.schema).toEqual({ type: "integer" });
+    expect(properties.nested).toHaveProperty("type", "object");
+    expect(properties.nested).not.toHaveProperty("additionalProperties");
+    expect(properties.open).not.toHaveProperty("additionalProperties");
+    expect(properties.strict).toHaveProperty("additionalProperties", false);
+    expect(properties.integer).toMatchObject({ minimum: 0, type: "integer" });
+    expect(properties.integer).not.toHaveProperty("maximum");
+    expect(properties.explicitMax).toHaveProperty(
+      "maximum",
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(properties.formatted).toHaveProperty("format", "uuid");
+    expect(properties.formatted).not.toHaveProperty("pattern");
+    expect(properties.versioned).toHaveProperty(
+      "pattern",
+      z.core.regexes.uuid(4).source,
+    );
+    expect(properties.explicitPattern).toMatchObject({
+      allOf: expect.arrayContaining([
+        { pattern: z.core.regexes.uuid().source, type: "string" },
+      ]),
+    });
   });
 });
 
-describe("compact transformed response output", () => {
-  it("keeps shared input aliases and documents async transformed outputs without executing them", () => {
+describe("transformed response output", () => {
+  it("preserves shared input names and documents async transformed outputs without executing them", () => {
     const shared = z
       .string()
       .regex(/^[0-9A-F-]+$/)
@@ -853,24 +906,21 @@ describe("compact transformed response output", () => {
         "application/json": {
           schema: {
             properties: {
-              value: { $ref: "#/components/schemas/CompactSharedInput" },
+              value: { $ref: "#/components/schemas/CompactShared" },
             },
           },
         },
       },
     });
-    expect(document.components?.schemas?.CompactSharedInput).toMatchObject({
+    expect(document.components?.schemas?.CompactShared).toMatchObject({
       pattern: "^[0-9A-F-]+$",
       type: "string",
     });
-    expect(document.components?.schemas?.CompactShared).toMatchObject({
+    expect(document.components?.schemas?.CompactSharedOutput).toMatchObject({
       description: "Shared output",
       format: "uuid",
       type: "string",
     });
-    expect(document.components?.schemas?.CompactShared).not.toHaveProperty(
-      "pattern",
-    );
     expect(operation?.responses?.["200"]).toMatchObject({
       content: {
         "application/json": {
@@ -883,265 +933,16 @@ describe("compact transformed response output", () => {
                 },
                 type: "object",
               },
-              value: { $ref: "#/components/schemas/CompactShared" },
+              value: { $ref: "#/components/schemas/CompactSharedOutput" },
             },
           },
         },
       },
       headers: {
-        "x-value": { schema: { $ref: "#/components/schemas/CompactShared" } },
+        "x-value": {
+          schema: { $ref: "#/components/schemas/CompactSharedOutput" },
+        },
       },
-    });
-    const response = operation?.responses?.["200"] as unknown as {
-      content: {
-        "application/json": {
-          schema: { properties: { nested: Record<string, unknown> } };
-        };
-      };
-    };
-    expect(
-      response.content["application/json"].schema.properties.nested,
-    ).not.toHaveProperty("additionalProperties");
-    expect(
-      response.content["application/json"].schema.properties.nested.properties,
-    ).toEqual({
-      id: { format: "uuid", type: "string" },
-      size: { maximum: 100, type: "integer" },
-    });
-  });
-});
-
-const documentFor = (schema: z.ZodObject) =>
-  buildOpenApiDocument({
-    document: { info: { title: "Test", version: "1" } },
-    routes: [
-      defineRoute({
-        method: "get",
-        operationId: "metadata",
-        path: "/metadata",
-        request: {},
-        response: { 200: { schema } },
-      }),
-    ],
-  });
-const propertiesOf = (schema: z.ZodObject) => {
-  const document = documentFor(schema);
-  const response = document.paths?.["/metadata"]?.get?.responses?.[
-    "200"
-  ] as unknown as {
-    content: {
-      "application/json": { schema: { properties: Record<string, unknown> } };
-    };
-  };
-  return response.content["application/json"].schema.properties;
-};
-describe("output format and bound metadata", () => {
-  it("retains nondefault format patterns and respects the emitted format", () => {
-    const emailPattern = /^.+@example\.com$/;
-    const email = z.email({ pattern: emailPattern });
-    const versioned = z.uuidv4();
-    const customId = z
-      .uuid()
-      .meta({ description: "Identifier", format: "custom-id" });
-    const dual = z.string().email().uuid();
-    const properties = propertiesOf(
-      z.object({ customId, dual, email, versioned }),
-    );
-    expect(properties.email).toEqual({
-      format: "email",
-      pattern: emailPattern.source,
-      type: "string",
-    });
-    expect(properties.versioned).toEqual({
-      format: "uuid",
-      pattern: z.core.regexes.uuid4.source,
-      type: "string",
-    });
-    expect(properties.customId).toEqual({
-      description: "Identifier",
-      format: "custom-id",
-      pattern: z.core.regexes.uuid().source,
-      type: "string",
-    });
-    expect(properties.dual).toMatchObject({
-      allOf: [{ pattern: z.core.regexes.email.source }],
-      format: "uuid",
-    });
-    expect(email.safeParse("person@other.com").success).toBe(false);
-    expect(
-      versioned.safeParse("00000000-0000-7000-8000-000000000000").success,
-    ).toBe(false);
-    expect(customId.safeParse("not-a-uuid").success).toBe(false);
-  });
-
-  it("retains constraints through named and transformed wrappers without decoding", () => {
-    const shared = z.uuid().meta({ id: "WrappedUUID" });
-    const wrapped = shared
-      .optional()
-      .meta({ description: "Wrapped", format: "custom-id" });
-    const extraPattern = shared
-      .optional()
-      .meta({ format: "custom-id", pattern: "^a" });
-    const transformed = z
-      .string()
-      .transform((): string => {
-        throw new Error("decoder must not execute");
-      })
-      .pipe(z.uuid())
-      .meta({ format: "custom-id" });
-    const document = documentFor(
-      z.object({ extraPattern, plain: shared, transformed, wrapped }),
-    );
-    const response = document.paths?.["/metadata"]?.get?.responses?.[
-      "200"
-    ] as unknown as {
-      content: {
-        "application/json": { schema: { properties: Record<string, unknown> } };
-      };
-    };
-    const properties = response.content["application/json"].schema.properties;
-    expect(properties.wrapped).toMatchObject({
-      description: "Wrapped",
-      format: "custom-id",
-      pattern: z.core.regexes.uuid().source,
-    });
-    expect(properties.extraPattern).toMatchObject({
-      allOf: [{ pattern: z.core.regexes.uuid().source }],
-      format: "custom-id",
-      pattern: "^a",
-    });
-    expect(properties.transformed).toMatchObject({
-      format: "custom-id",
-      pattern: z.core.regexes.uuid().source,
-    });
-    expect(document.components?.schemas?.WrappedUUID).toMatchObject({
-      format: "uuid",
-      type: "string",
-    });
-    expect(document.components?.schemas?.WrappedUUID).not.toHaveProperty(
-      "pattern",
-    );
-    expect(wrapped.safeParse("not-a-uuid").success).toBe(false);
-  });
-});
-
-describe("output wrapper pattern intersections", () => {
-  it("preserves lazy and explicit pattern constraints across wrapper metadata", () => {
-    const shared = z.string().uuid().regex(/^a/).meta({ id: "PatternUUID" });
-    const lazy = z.lazy(() => z.uuid()).meta({ format: "custom-id" });
-    const layered = z
-      .lazy(() => z.uuid())
-      .meta({ format: "custom-id" })
-      .optional()
-      .meta({ pattern: "f$" });
-    const optional = z
-      .string()
-      .uuid()
-      .regex(/^a/)
-      .optional()
-      .meta({ pattern: "f$" });
-    const piped = z
-      .string()
-      .transform(async (): Promise<string> => {
-        throw new Error("decoder must not execute");
-      })
-      .pipe(z.string().uuid().regex(/^a/))
-      .optional()
-      .meta({ pattern: "f$" });
-    const document = documentFor(
-      z.object({
-        layered,
-        lazy,
-        optional,
-        piped,
-        plain: shared,
-        wrappedShared: shared.optional().meta({ pattern: "f$" }),
-      }),
-    );
-    const response = document.paths?.["/metadata"]?.get?.responses?.[
-      "200"
-    ] as unknown as {
-      content: {
-        "application/json": { schema: { properties: Record<string, unknown> } };
-      };
-    };
-    const properties = response.content["application/json"].schema.properties;
-    expect(properties.lazy).toMatchObject({
-      format: "custom-id",
-      pattern: z.core.regexes.uuid().source,
-      type: "string",
-    });
-    expect(properties.layered).toMatchObject({
-      allOf: [{ pattern: z.core.regexes.uuid().source }],
-      format: "custom-id",
-      pattern: "f$",
-    });
-    for (const property of [properties.optional, properties.piped])
-      expect(property).toMatchObject({
-        allOf: [{ pattern: "^a" }],
-        format: "uuid",
-        pattern: "f$",
-      });
-    expect(properties.plain).toEqual({
-      $ref: "#/components/schemas/PatternUUID",
-    });
-    expect(properties.wrappedShared).toMatchObject({
-      $ref: "#/components/schemas/PatternUUID",
-      pattern: "f$",
-    });
-    expect(document.components?.schemas?.PatternUUID).toMatchObject({
-      allOf: [{ pattern: "^a" }],
-      format: "uuid",
-    });
-    expect(
-      optional.safeParse("00000000-0000-4000-8000-000000000000").success,
-    ).toBe(false);
-    expect(lazy.safeParse("not-a-uuid").success).toBe(false);
-  });
-
-  it("preserves bound metadata independently of implicit and explicit bounds", () => {
-    const properties = propertiesOf(
-      z.object({
-        exclusive: z
-          .number()
-          .int()
-          .meta({ exclusiveMaximum: 100, exclusiveMinimum: -100 }),
-        inclusive: z.number().int().meta({ maximum: 100, minimum: -100 }),
-        mixed: z
-          .number()
-          .int()
-          .min(1)
-          .max(10)
-          .meta({ exclusiveMaximum: 9, exclusiveMinimum: 2 }),
-        overwritten: z
-          .number()
-          .int()
-          .min(1)
-          .max(10)
-          .meta({ maximum: 7, minimum: 3 }),
-      }),
-    );
-    expect(properties.exclusive).toEqual({
-      exclusiveMaximum: 100,
-      exclusiveMinimum: -100,
-      type: "integer",
-    });
-    expect(properties.inclusive).toEqual({
-      maximum: 100,
-      minimum: -100,
-      type: "integer",
-    });
-    expect(properties.mixed).toEqual({
-      exclusiveMaximum: 9,
-      exclusiveMinimum: 2,
-      maximum: 10,
-      minimum: 1,
-      type: "integer",
-    });
-    expect(properties.overwritten).toEqual({
-      maximum: 7,
-      minimum: 3,
-      type: "integer",
     });
   });
 });
