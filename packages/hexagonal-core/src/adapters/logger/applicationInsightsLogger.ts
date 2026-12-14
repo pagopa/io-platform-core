@@ -58,7 +58,8 @@ export interface ApplicationInsightsLoggerDeps {
  * configured `client` is injected.
  *
  * Telemetry client failures are reported through `console.error` without
- * propagating them to the caller.
+ * propagating them to the caller. Tracking methods do not await asynchronous
+ * client implementations.
  *
  * @param deps Injected client + base properties.
  * @returns A non-throwing {@link Logger}.
@@ -76,14 +77,21 @@ export const makeApplicationInsightsLogger = (
 
   const sendTelemetrySafely = (
     operation: "trackEvent" | "trackException" | "trackTrace",
-    send: () => void,
+    send: () => unknown,
   ): void => {
-    try {
-      send();
-    } catch {
+    const reportFailure = () =>
       console.error(
         `Failed to send Application Insights telemetry (${operation}).`,
       );
+
+    try {
+      // A client method typed as returning void can still return a promise.
+      const result = send();
+      if (result !== undefined) {
+        void Promise.resolve(result).catch(reportFailure);
+      }
+    } catch {
+      reportFailure();
     }
   };
 
