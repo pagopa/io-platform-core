@@ -1,5 +1,12 @@
 # @pagopa/hexagonal-openapi
 
+## 0.1.5
+
+### Patch Changes
+
+- Updated dependencies [f5fadf4]
+  - @pagopa/hexagonal-core@0.7.0
+
 ## 0.1.4
 
 ### Patch Changes
