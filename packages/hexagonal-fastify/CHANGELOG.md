@@ -1,5 +1,12 @@
 # @pagopa/hexagonal-fastify
 
+## 0.3.2
+
+### Patch Changes
+
+- Updated dependencies [f5fadf4]
+  - @pagopa/hexagonal-core@0.7.0
+
 ## 0.3.1
 
 ### Patch Changes
