@@ -4,6 +4,7 @@ import {
   SeverityNumber,
 } from "@opentelemetry/api-logs";
 import { emitCustomEvent } from "@pagopa/azure-tracing/logger";
+import { isNativeError } from "node:util/types";
 
 import type { AppInsightsTelemetryClient } from "../applicationInsightsLogger.js";
 
@@ -24,13 +25,17 @@ const describeCause = (cause: unknown): string => {
   if (cause === undefined) {
     return "UNKNOWN CAUSE";
   }
-  try {
-    return cause instanceof Error
-      ? (cause.stack ?? cause.message)
-      : String(cause);
-  } catch {
-    return "UNREPRESENTABLE CAUSE";
+  if (isNativeError(cause)) {
+    try {
+      return cause.stack ?? cause.message;
+    } catch {
+      return "UNREPRESENTABLE CAUSE";
+    }
   }
+  return (typeof cause === "object" && cause !== null) ||
+    typeof cause === "function"
+    ? "UNREPRESENTABLE CAUSE"
+    : String(cause);
 };
 
 /**

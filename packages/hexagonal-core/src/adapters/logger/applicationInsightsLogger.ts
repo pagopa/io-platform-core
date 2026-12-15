@@ -57,6 +57,10 @@ export interface ApplicationInsightsLoggerDeps {
  * composition-root concern and is intentionally NOT performed here: an already
  * configured `client` is injected.
  *
+ * Telemetry client failures are reported through `console.error` without
+ * propagating them to the caller. Tracking methods do not await asynchronous
+ * client implementations.
+ *
  * @param deps Injected client + base properties.
  * @returns A non-throwing {@link Logger}.
  */
@@ -71,16 +75,38 @@ export const makeApplicationInsightsLogger = (
     ...properties,
   });
 
+  const sendTelemetrySafely = (
+    operation: "trackEvent" | "trackException" | "trackTrace",
+    send: () => unknown,
+  ): void => {
+    const reportFailure = () =>
+      console.error(
+        `Failed to send Application Insights telemetry (${operation}).`,
+      );
+
+    try {
+      // A client method typed as returning void can still return a promise.
+      const result = send();
+      if (result !== undefined) {
+        void Promise.resolve(result).catch(reportFailure);
+      }
+    } catch {
+      reportFailure();
+    }
+  };
+
   const trace = (
     level: LogLevel,
     message: string,
     properties?: LogProperties,
   ): void =>
-    client.trackTrace({
-      message,
-      properties: merge(properties),
-      severity: toAppInsightsSeverity(level),
-    });
+    sendTelemetrySafely("trackTrace", () =>
+      client.trackTrace({
+        message,
+        properties: merge(properties),
+        severity: toAppInsightsSeverity(level),
+      }),
+    );
 
   const logger: Logger = {
     debug: (message, properties) => trace("debug", message, properties),
@@ -94,24 +120,30 @@ export const makeApplicationInsightsLogger = (
     },
     info: (message, properties) => trace("info", message, properties),
     trackEvent: (event: DomainEvent) =>
-      client.trackEvent({
-        name: event.name,
-        properties: merge(event.properties),
-      }),
+      sendTelemetrySafely("trackEvent", () =>
+        client.trackEvent({
+          name: event.name,
+          properties: merge(event.properties),
+        }),
+      ),
     trackException: (exception: TrackedException) =>
-      client.trackException({
-        exception: exception.error,
-        properties: merge(exception.properties),
-      }),
+      sendTelemetrySafely("trackException", () =>
+        client.trackException({
+          exception: exception.error,
+          properties: merge(exception.properties),
+        }),
+      ),
     trackUnsampledEvent: (event: DomainEvent) =>
-      client.trackEvent({
-        name: event.name,
-        properties: {
-          ...merge(event.properties),
-          // Set last so callers cannot re-enable sampling by accident.
-          [SAMPLING_ENABLED_ATTRIBUTE]: false,
-        },
-      }),
+      sendTelemetrySafely("trackEvent", () =>
+        client.trackEvent({
+          name: event.name,
+          properties: {
+            ...merge(event.properties),
+            // Set last so callers cannot re-enable sampling by accident.
+            [SAMPLING_ENABLED_ATTRIBUTE]: false,
+          },
+        }),
+      ),
     warn: (message, properties) => trace("warn", message, properties),
     with: (context: LogProperties) =>
       // Child logger: fold the new context into baseProperties.

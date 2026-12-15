@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Logger } from "../../../domain/ports/outbound/index.js";
 import type { AppInsightsTelemetryClient } from "../applicationInsightsLogger.js";
 
 import { makeApplicationInsightsLogger } from "../applicationInsightsLogger.js";
@@ -11,6 +12,32 @@ const makeClientMock = (): AppInsightsTelemetryClient => ({
   trackException: vi.fn(),
   trackTrace: vi.fn(),
 });
+
+// Each logger method and the client method it delegates to.
+const telemetryCalls = [
+  {
+    method: "warn",
+    operation: "trackTrace",
+    send: (logger: Logger) => logger.warn("User not found"),
+  },
+  {
+    method: "trackException",
+    operation: "trackException",
+    send: (logger: Logger) =>
+      logger.trackException({ error: new Error("use case failed") }),
+  },
+  {
+    method: "trackEvent",
+    operation: "trackEvent",
+    send: (logger: Logger) => logger.trackEvent({ name: "UserCreated" }),
+  },
+  {
+    method: "trackUnsampledEvent",
+    operation: "trackEvent",
+    send: (logger: Logger) =>
+      logger.trackUnsampledEvent({ name: "LoginCompleted" }),
+  },
+] as const;
 
 describe("makeApplicationInsightsLogger", () => {
   let client: AppInsightsTelemetryClient;
@@ -105,6 +132,45 @@ describe("makeApplicationInsightsLogger", () => {
       }),
     );
   });
+
+  it.each(telemetryCalls)(
+    "does not propagate a client.$operation failure from $method()",
+    ({ operation, send }) => {
+      const track = vi.spyOn(client, operation).mockImplementation(() => {
+        throw new Error(`${operation} failed`);
+      });
+      const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
+      const logger = makeApplicationInsightsLogger({ client });
+
+      expect(() => send(logger)).not.toThrow();
+      expect(track).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(
+        `Failed to send Application Insights telemetry (${operation}).`,
+      );
+    },
+  );
+
+  it.each(telemetryCalls)(
+    "reports a rejected client.$operation from $method() without waiting for telemetry",
+    async ({ operation, send }) => {
+      const reportError = vi.spyOn(console, "error").mockReturnValue(undefined);
+      const { promise, reject } = Promise.withResolvers<undefined>();
+      const track = vi
+        .spyOn(client, operation)
+        .mockImplementation(() => promise);
+
+      expect(send(makeApplicationInsightsLogger({ client }))).toBeUndefined();
+      expect(track).toHaveBeenCalledTimes(1);
+      expect(reportError).not.toHaveBeenCalled();
+
+      reject(new Error("export failed"));
+      await promise.catch(() => undefined);
+
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(
+        `Failed to send Application Insights telemetry (${operation}).`,
+      );
+    },
+  );
 
   it("flush() awaits client.flush and tolerates its absence", async () => {
     const logger = makeApplicationInsightsLogger({ client });
