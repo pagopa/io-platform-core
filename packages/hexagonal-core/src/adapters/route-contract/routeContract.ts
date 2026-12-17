@@ -350,7 +350,7 @@ type IsUnion<T, Whole = T> = T extends Whole
   : never;
 
 type LocationKeys<H> = {
-  [K in keyof H]: K extends string
+  [K in keyof H]-?: K extends string
     ? Lowercase<K> extends "location"
       ? K
       : never
