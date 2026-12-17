@@ -211,6 +211,38 @@ describe("buildOpenApiDocument", () => {
 });
 
 describe("response header documentation", () => {
+  it("documents refined redirect headers without response content", () => {
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "get",
+          operationId: "refinedRedirect",
+          path: "/refined-redirect",
+          request: {},
+          response: {
+            302: {
+              description: "Moved",
+              headers: z
+                .object({ "x-token": z.string().min(1) })
+                .refine((headers) => headers["x-token"] !== "blocked"),
+              redirect: true,
+            },
+          },
+        }),
+      ],
+    });
+    const response =
+      document.paths?.["/refined-redirect"]?.get?.responses?.["302"];
+    expect(response).toMatchObject({
+      headers: {
+        location: { required: true, schema: { minLength: 1, type: "string" } },
+        "x-token": { required: true, schema: { minLength: 1, type: "string" } },
+      },
+    });
+    expect(response).not.toHaveProperty("content");
+  });
+
   it("documents decoded asynchronous pipe output and required redirect Location", () => {
     const target = z
       .string()

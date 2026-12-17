@@ -544,6 +544,67 @@ describe("mountFastifyRoute redirects", () => {
     }
     await app.close();
   });
+});
+
+describe("mountFastifyRoute redirect Location requirements", () => {
+  it("requires Location even when all declared redirect headers are optional", async () => {
+    const app = Fastify();
+    const response = {
+      302: {
+        description: "Moved",
+        headers: z.object({ "x-optional": z.string().optional() }),
+        redirect: true,
+      },
+    } as const;
+
+    mountFastifyRoute(app, {
+      contract: defineRoute({
+        method: "get",
+        path: "/optional-header-redirect",
+        request: {},
+        response,
+      }),
+      inputMapper: () => ({}),
+      outputMapper: (): SuccessResponseFromMap<typeof response> => ({
+        headers: { location: "/tasks/42" },
+        status: 302,
+      }),
+      useCase: async () => ok({}),
+    });
+    mountFastifyRoute(app, {
+      contract: defineRoute({
+        method: "get",
+        path: "/missing-location-redirect",
+        request: {},
+        response,
+      }),
+      inputMapper: () => ({}),
+      outputMapper: (): SuccessResponseFromMap<typeof response> => ({
+        // @ts-expect-error a redirect requires Location
+        headers: {},
+        status: 302,
+      }),
+      useCase: async () => ok({}),
+    });
+
+    const redirect = await app.inject({ url: "/optional-header-redirect" });
+    const failure = await app.inject({ url: "/missing-location-redirect" });
+
+    expect(redirect.statusCode).toBe(302);
+    expect(redirect.headers.location).toBe("/tasks/42");
+    expect(redirect.body).toBe("");
+    expect(failure.statusCode).toBe(500);
+    expect(failure.headers["content-type"]).toMatch(
+      /^application\/problem\+json\b/,
+    );
+    expect(failure.headers.location).toBeUndefined();
+    expect(failure.json()).toMatchObject({
+      status: 500,
+      title: "Internal Server Error",
+    });
+
+    await app.close();
+  });
 
   it("maps a missing/empty redirect Location to 500", async () => {
     const app = Fastify();
@@ -1771,6 +1832,7 @@ describe("mountFastifyRoute use-case error logging", () => {
       contract: getUserContract,
       inputMapper: (req) => ({ id: req.path.id }),
       logger,
+      outputMapper: (body) => ({ body, status: 200 }),
       useCase: async (input: { id: string }) =>
         input.id === "1"
           ? ok({ id: "1", name: "Alice" })
