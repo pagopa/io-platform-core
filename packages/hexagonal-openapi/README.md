@@ -77,10 +77,11 @@ validates the mapper's values and sends the decoded output.
 
 Success body and header documentation is generated from Zod's **output** JSON
 Schema, without executing the decoder or synchronous optionality probes. Request
-schemas continue to describe decoder input. When a named schema has different
-input and output representations, requests use an automatically named `Input`
-component and responses retain the canonical name. A pipe ending in a
-representable schema (including an async transform followed by `.pipe(...)`)
+schemas continue to describe decoder input. When a named schema is shared by
+requests and responses, the request component retains its original name and
+responses use a separate component with an `Output` base suffix; a numeric suffix
+may be appended to avoid collisions. A pipe ending in a representable schema
+(including an async transform followed by `.pipe(...)`)
 documents that final schema, not the input constraints. The final schema is also
 checked by Zod at runtime. An opaque `.transform(...)` has no introspectable
 output schema: document generation fails with the operation and status rather
