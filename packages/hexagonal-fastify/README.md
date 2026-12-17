@@ -53,13 +53,13 @@ use-case input. Application decorators wrap the use case at composition time;
 their entry and return phases are not separate adapter APIs. Domain and
 application code remain independent of HTTP and Fastify.
 
-The diagram shows the complete flow, with the response stage defined by
-[ADR 0001](docs/adr/0001-complete-http-response-output-mapper.md) marked as the
-target design. The current API still accepts exactly one success response and
-maps only its body, or its redirect destination; it does not yet expose the
-complete-response mapper described in the ADR. Request and response handling
-are responsibilities of the same inbound adapter, not separate inbound and
-outbound adapters.
+The diagram shows the complete flow. An explicit `outputMapper` selects a
+declared success response and supplies its body and headers as needed. For a
+single success without additional required headers, an eligible default mapper
+uses the use-case output as the body or redirect destination, or ignores it for
+`204`. Multiple successes or required custom headers require an explicit mapper.
+Request and response handling are responsibilities of the same inbound adapter,
+not separate inbound and outbound adapters.
 
 ```mermaid
 flowchart TB
@@ -77,7 +77,7 @@ flowchart TB
         After["Optional use-case decorators · return"]
         Before --> UC --> After
     end
-    subgraph AdapterOut["Same inbound adapter · response handling · ADR 0001 target"]
+    subgraph AdapterOut["Same inbound adapter · response handling"]
         OutputMapper["outputMapper · explicit or eligible single-success default"]
         Validate["Declared status check + Zod validation · body if allowed, headers"]
         Send["FastifyReply · validated response"]
@@ -294,7 +294,7 @@ decorator.
 
 ## Architecture decisions
 
-- [ADR 0001 — Complete HTTP response mapping](docs/adr/0001-complete-http-response-output-mapper.md)
+- [ADR 0001 — Complete HTTP response mapping](docs/adr/0001-complete-http-response-output-mapper.md) — its context describes the API before this decision was implemented.
 
 ## Scripts
 
