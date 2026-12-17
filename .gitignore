@@ -309,6 +309,7 @@ terraform.rc
 **/_modules/**/.terraform.lock.hcl
 
 # Agent scratch / task-tracking workspace
+/.plans/
 .tmp/
 .github/agents/
 .omp/
