@@ -18,6 +18,7 @@ import {
   mountPatchWidgetHandler,
   mountRefreshWidgetHandler,
   mountReplaceWidgetHandler,
+  mountValidateFiscalCodeHandler,
 } from "./adapters/inbound/index.js";
 import { makeArchiveWidgetUseCase } from "./application/use-cases/archive-widget.use-case.js";
 import { makeCreateWidgetUseCase } from "./application/use-cases/create-widget.use-case.js";
@@ -30,6 +31,7 @@ import { makeListWidgetsUseCase } from "./application/use-cases/list-widgets.use
 import { makePatchWidgetUseCase } from "./application/use-cases/patch-widget.use-case.js";
 import { makeRefreshWidgetUseCase } from "./application/use-cases/refresh-widget.use-case.js";
 import { makeReplaceWidgetUseCase } from "./application/use-cases/replace-widget.use-case.js";
+import { makeValidateFiscalCodeUseCase } from "./application/use-cases/validate-fiscal-code.use-case.js";
 
 const errorResponderConfig: ErrorResponderConfig = {
   typeBaseUrl: "https://example.pagopa.it/problems/",
@@ -117,6 +119,12 @@ export const createApp = (
   mountArchiveWidgetHandler(
     server,
     makeArchiveWidgetUseCase(),
+    errorResponderConfig,
+  );
+
+  mountValidateFiscalCodeHandler(
+    server,
+    makeValidateFiscalCodeUseCase(),
     errorResponderConfig,
   );
 

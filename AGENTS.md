@@ -45,8 +45,20 @@ pnpm --filter <workspace> <script>   # run one package's script
 Per-workspace scripts: `clean`, `build` (`tsc`), `typecheck`, `format`, `format:check`,
 `lint`, `lint:check`, `test` (`vitest run`), `test:coverage`.
 
-> **Development verification flow:** run `pnpm format` first to auto-fix formatting,
-> then `pnpm code-review` to run the full check pipeline.
+### Implementation verification
+
+After the final implementation edit, run the formatting autofixer first, then
+all four CI checks for every affected workspace. From the repository root, for
+one workspace:
+
+```bash
+nodenv exec pnpm --filter <workspace> format
+nodenv exec pnpm code-review --filter=<workspace>
+```
+
+Repeat the filter for multiple affected workspaces; omit it for repository-wide
+changes. Targeted tests and artifact generation supplement these checks; they
+do not replace them. Report the result of each required check.
 
 ## Linting & formatting — ALWAYS autofix first
 

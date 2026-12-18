@@ -10,3 +10,4 @@ export { mountListWidgetsHandler } from "./list-widgets.handler.js";
 export { mountPatchWidgetHandler } from "./patch-widget.handler.js";
 export { mountRefreshWidgetHandler } from "./refresh-widget.handler.js";
 export { mountReplaceWidgetHandler } from "./replace-widget.handler.js";
+export { mountValidateFiscalCodeHandler } from "./validate-fiscal-code.handler.js";
