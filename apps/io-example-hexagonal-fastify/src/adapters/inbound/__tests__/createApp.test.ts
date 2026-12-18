@@ -17,7 +17,7 @@ const expectProblemJson = (
   );
 };
 
-describe("createApp", () => {
+describe("createApp telemetry", () => {
   it("accepts telemetry test requests with the default logger", async () => {
     const { server } = createApp();
     try {
@@ -83,7 +83,9 @@ describe("createApp", () => {
       await server.close();
     }
   });
+});
 
+describe("createApp routes", () => {
   const routes = [
     { method: "GET", url: "/api/v1/widgets" },
     { method: "GET", url: `/api/v1/widgets/${ID}` },
@@ -175,7 +177,58 @@ describe("createApp", () => {
       await server.close();
     }
   });
+});
 
+describe("createApp fiscal code", () => {
+  const fiscalCodeUrl = "/api/v1/examples/fiscal-code/validate";
+
+  it.each(["RSSMRA85T10A562S", "RSSMRAURTMLARSNZ"])(
+    "returns the validated fiscal code %s unchanged",
+    async (fiscalCode) => {
+      const { server } = createApp();
+      const payload = { fiscalCode };
+
+      try {
+        const response = await server.inject({
+          method: "POST",
+          payload,
+          url: fiscalCodeUrl,
+        });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toStrictEqual(payload);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each([
+    { fiscalCode: "rssmra85t10a562s" },
+    { fiscalCode: "RSSMRA85t10A562S" },
+    {},
+    undefined,
+  ])("rejects invalid fiscal code payload %j", async (payload) => {
+    const { server } = createApp();
+
+    try {
+      const response = await server.inject({
+        method: "POST",
+        ...(payload === undefined ? {} : { payload }),
+        url: fiscalCodeUrl,
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(String(response.headers["content-type"])).toContain(
+        "application/problem+json",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("createApp success routes", () => {
   const successRoutes = [
     {
       expectedStatus: 200,

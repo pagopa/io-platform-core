@@ -22,6 +22,10 @@ components:
         - title
         - type
       description: RFC 7807 Problem Details for HTTP APIs. See https://www.rfc-editor.org/rfc/rfc7807.
+    FiscalCode:
+      type: string
+      pattern: ^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$
+      example: RSSMRA85T10A562S
   parameters: {}
 paths:
   /api/v1/widgets:
@@ -700,6 +704,42 @@ paths:
                 $ref: "#/components/schemas/ProblemDetails"
         "500":
           description: Internal Server Error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetails"
+  /api/v1/examples/fiscal-code/validate:
+    post:
+      description: Validates the fiscal code format and returns the input unchanged. Does not verify the checksum.
+      operationId: validateFiscalCode
+      summary: Validate a fiscal code
+      tags:
+        - examples
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fiscalCode:
+                  $ref: "#/components/schemas/FiscalCode"
+              required:
+                - fiscalCode
+      responses:
+        "200":
+          description: Successful response for validateFiscalCode
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fiscalCode:
+                    $ref: "#/components/schemas/FiscalCode"
+                required:
+                  - fiscalCode
+        "400":
+          description: Bad Request
           content:
             application/problem+json:
               schema:
