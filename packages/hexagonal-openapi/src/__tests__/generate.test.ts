@@ -914,9 +914,15 @@ describe("legacy recursive response schemas", () => {
       z.object({ children: z.array(child), label: z.string() }),
     );
     const repeated = z.object({ root: child }).openapi("RecursiveResponse");
-    const node: z.ZodType = z
-      .lazy(() => z.object({ children: z.array(node), label: z.string() }))
-      .openapi("Node");
+    const node: z.ZodType = z.lazy(() =>
+      z.object({ children: z.array(node), label: z.string() }),
+    );
+    const namedNode = node.openapi("Node");
+    const directNode: z.ZodType = z
+      .lazy(() =>
+        z.object({ children: z.array(directNode), label: z.string() }),
+      )
+      .openapi("DirectNode");
     const description = "A recursively composed node";
     const anonymous: z.ZodType = z.lazy(() => target);
     const composed: z.ZodType = z
@@ -930,16 +936,23 @@ describe("legacy recursive response schemas", () => {
     const document = buildResponseDocument([
       responseRoute("first-tree", repeated),
       responseRoute("second-tree", repeated),
-      responseRoute("named-node", node),
+      responseRoute("named-node", namedNode),
+      responseRoute("direct-node", directNode),
       responseRoute("first-composed-node", composed),
       responseRoute("second-composed-node", composed),
     ]);
     const schemas = document.components?.schemas;
-    const nodeRef = { $ref: `${prefix}Node` };
-    for (const path of ["/first-tree", "/second-tree"]) {
+    for (const [path, name] of Object.entries({
+      "/direct-node": "DirectNode",
+      "/first-composed-node": "ComposedNode",
+      "/first-tree": "RecursiveResponse",
+      "/named-node": "Node",
+      "/second-composed-node": "ComposedNode",
+      "/second-tree": "RecursiveResponse",
+    })) {
       expect(document.paths?.[path]?.get?.responses?.["200"]).toHaveProperty(
         schemaPath,
-        { $ref: `${prefix}RecursiveResponse` },
+        { $ref: `${prefix}${name}` },
       );
     }
     const {
@@ -954,18 +967,12 @@ describe("legacy recursive response schemas", () => {
     });
     expect(schemas?.[root.$ref.slice(prefix.length)]).toEqual(shape(root));
 
-    expect(
-      document.paths?.["/named-node"]?.get?.responses?.["200"],
-    ).toHaveProperty(schemaPath, nodeRef);
-    expect(resolve(nodeRef, schemas).schema).toEqual(shape(nodeRef));
+    for (const name of ["Node", "DirectNode"]) {
+      const nodeRef = { $ref: `${prefix}${name}` };
+      expect(resolve(nodeRef, schemas).schema).toEqual(shape(nodeRef));
+    }
 
     const composedRef = { $ref: `${prefix}ComposedNode` };
-    for (const path of ["/first-composed-node", "/second-composed-node"]) {
-      expect(document.paths?.[path]?.get?.responses?.["200"]).toHaveProperty(
-        schemaPath,
-        composedRef,
-      );
-    }
     const {
       allOf: [targetRef],
     } = z
