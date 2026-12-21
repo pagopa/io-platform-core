@@ -94,6 +94,39 @@ describe("defineRoute", () => {
 });
 
 describe("route response type guards", () => {
+  it("accepts schema-less 204 entries with numeric and quoted keys", () => {
+    const headers = z.object({ "x-version": z.string() });
+    const base = { method: "get", path: "/empty", request: {} } as const;
+    const empty = defineRoute({ ...base, response: { 204: {} } });
+    const withHeaders = defineRoute({
+      ...base,
+      response: { "204": { headers } },
+    });
+
+    expect(empty.response[204]).toEqual({});
+    expect(withHeaders.response["204"].headers).toBe(headers);
+    expect(() => getEntrySchema(empty.response[204])).toThrow(
+      "Response entry must declare a body schema.",
+    );
+  });
+
+  it("rejects schema-less body responses at definition time", () => {
+    const base = { method: "get", path: "/invalid", request: {} } as const;
+    const missingSuccessSchema = () =>
+      // @ts-expect-error a 200 response requires a body schema
+      defineRoute({ ...base, response: { 200: {} } });
+    const missingErrorSchema = () =>
+      // @ts-expect-error a 401 response requires a body schema
+      defineRoute({ ...base, response: { 401: {} } });
+
+    expect(missingSuccessSchema).toThrow(
+      "Response 200 must declare a body schema.",
+    );
+    expect(missingErrorSchema).toThrow(
+      "Response 401 must declare a body schema.",
+    );
+  });
+
   it("normalizes quoted numeric success and error keys without widening", () => {
     const body = z.string();
     const response = {

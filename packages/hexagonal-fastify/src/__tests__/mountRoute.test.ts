@@ -638,7 +638,7 @@ describe("mountFastifyRoute success", () => {
         method: "delete",
         path: "/users/{id}",
         request: { path: z.object({ id: z.string() }) },
-        response: { 204: z.object({}), 400: ProblemJson },
+        response: { 204: {}, 400: ProblemJson },
       }),
       inputMapper: (req) => ({ id: req.path.id }),
       useCase: async () => ok({}),
@@ -697,6 +697,30 @@ const responses = {
 } as const;
 
 describe("complete success responses", () => {
+  it("sends required headers without a body for a schema-less 204", async () => {
+    const app = Fastify();
+    mountFastifyRoute(app, {
+      contract: defineRoute({
+        method: "get",
+        path: "/empty-with-header",
+        request: {},
+        response: { 204: { headers: z.object({ "x-version": z.string() }) } },
+      }),
+      inputMapper: () => ({}),
+      outputMapper: () => ({ headers: { "x-version": "1" }, status: 204 }),
+      useCase: async () => ok({}),
+    });
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/empty-with-header",
+    });
+    expect(response.statusCode).toBe(204);
+    expect(response.body).toBe("");
+    expect(response.headers["x-version"]).toBe("1");
+    await app.close();
+  });
+
   type Response = SuccessResponseFromMap<typeof responses>;
   type Assert<T extends true> = T;
   type IsNever<T> = [T] extends [never] ? true : false;

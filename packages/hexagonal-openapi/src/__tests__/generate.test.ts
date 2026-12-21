@@ -152,8 +152,8 @@ describe("buildOpenApiDocument", () => {
               schema: ThingSchema,
             },
             204: {
+              description: "Archived",
               headers: z.object({ "x-version": z.string() }),
-              schema: z.object({}),
             },
             302: {
               description: "Moved",
@@ -191,8 +191,12 @@ describe("buildOpenApiDocument", () => {
       schema: { minLength: 1, type: "string" },
     });
     expect(responses["200"]?.headers?.["x-optional"]?.required).not.toBe(true);
-    expect(responses["204"]?.content).toBeUndefined();
-    expect(responses["204"]?.headers?.["x-version"]).toBeDefined();
+    const noContent = document.paths?.["/headers"]?.get?.responses["204"];
+    expect(noContent).toMatchObject({
+      description: "Archived",
+      headers: { "x-version": { required: true, schema: { type: "string" } } },
+    });
+    expect(noContent).not.toHaveProperty("content");
     expect(responses["302"]?.content).toBeUndefined();
     expect(responses["302"]?.headers?.["x-version"]).toMatchObject({
       required: true,

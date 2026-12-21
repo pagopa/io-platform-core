@@ -6,6 +6,8 @@
 
 Route contracts now support multiple success statuses and status-specific response bodies and headers validated by Zod.
 
+Declare a no-content response as `204: {}`, with optional `description` and `headers`. Existing 204 declarations with a schema remain valid; the schema is still ignored.
+
 Fastify route mounts report missing or unexpected error statuses and undeclared mapper headers in TypeScript diagnostics. Routes without a compatible default response report that they need an explicit output mapper.
 
 OpenAPI success responses preserve component names and descriptive annotations declared with `.openapi()`. Named recursive outputs retain their shape and reference the public component from both the response and recursive children, even when the shape is defined through composition.
