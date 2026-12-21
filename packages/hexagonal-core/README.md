@@ -79,6 +79,17 @@ const parsed = EmailAddressSchema.safeParse("User@Example.com");
 // parsed.success === true, parsed.data === "user@example.com"
 ```
 
+`LegacyCIDRSchema` preserves the legacy CIDR format: it accepts three-digit octets
+without enforcing the IPv4 range, and an optional prefix length from `0` to
+`32`:
+
+```ts
+import { LegacyCIDRSchema } from "@pagopa/hexagonal-core/domain/value-objects";
+
+const parsed = LegacyCIDRSchema.safeParse("10.0.0.0/8");
+// parsed.success === true
+```
+
 Define branded value objects with an exported runtime symbol, pass that symbol
 to Zod, and infer the public type from the schema:
 
