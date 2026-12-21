@@ -7,10 +7,6 @@ components:
     WidgetTaskId:
       type: string
       format: uuid
-    FiscalCode:
-      type: string
-      pattern: ^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$
-      example: RSSMRA85T10A562S
     ProblemDetails:
       type: object
       properties:
@@ -29,6 +25,10 @@ components:
         - title
         - type
       description: RFC 7807 Problem Details for HTTP APIs. See https://www.rfc-editor.org/rfc/rfc7807.
+    FiscalCode:
+      type: string
+      pattern: ^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$
+      example: RSSMRA85T10A562S
   parameters: {}
 paths:
   /api/v1/widgets:

@@ -26,6 +26,7 @@ import {
   isNoBodyStatus,
   isRedirectEntry,
 } from "@pagopa/hexagonal-core/adapters";
+import { isDeepStrictEqual } from "node:util";
 import { z, type ZodType } from "zod";
 
 // Enable the `.openapi()` extension on every Zod schema. Idempotent.
@@ -53,6 +54,7 @@ export interface GenerateOptions {
 interface ComponentNames {
   inputNames: Set<string>;
   outputNames: Map<string, string>;
+  outputRefs: Map<string, Record<string, unknown>[]>;
   reservedNames: Set<string>;
 }
 
@@ -107,7 +109,12 @@ const reserveComponentNames = (
     }
   }
   for (const name of inputNames) reservedNames.add(name);
-  return { inputNames, outputNames: new Map(), reservedNames };
+  return {
+    inputNames,
+    outputNames: new Map(),
+    outputRefs: new Map(),
+    reservedNames,
+  };
 };
 
 const allocateName = (base: string, reservedNames: Set<string>): string => {
@@ -142,12 +149,36 @@ export const buildOpenApiDocument = (
     registry.registerPath(toRouteConfig(contract, registry, names));
   }
 
-  return new OpenApiGeneratorV3(registry.definitions, {
+  const document = new OpenApiGeneratorV3(registry.definitions, {
     unionPreferredType: "oneOf",
   }).generateDocument({
     ...options.document,
     openapi: "3.0.3",
   });
+  const schemas = document.components?.schemas;
+  if (schemas) {
+    // Compare resolved component names as well as schema keywords. Revisit
+    // parents when an equivalent child has been redirected to its input name.
+    let changed: boolean;
+    do {
+      changed = false;
+      for (const [input, output] of names.outputNames) {
+        if (input === output || !names.inputNames.has(input)) continue;
+        if (
+          !schemas[input] ||
+          !isDeepStrictEqual(schemas[input], schemas[output])
+        )
+          continue;
+        for (const ref of names.outputRefs.get(output) ?? []) {
+          ref.$ref = `#/components/schemas/${input}`;
+        }
+        Reflect.deleteProperty(schemas, output);
+        names.outputNames.delete(input);
+        changed = true;
+      }
+    } while (changed);
+  }
+  return document;
 };
 
 /** Reads the `.meta({ id })` annotation of a schema, if any. */
@@ -342,7 +373,7 @@ const responseOutput = (
   operationId: string,
   status: string,
   part: "body" | "headers",
-  { inputNames, outputNames, reservedNames }: ComponentNames,
+  { inputNames, outputNames, outputRefs, reservedNames }: ComponentNames,
 ) => {
   const output = (() => {
     try {
@@ -384,16 +415,20 @@ const responseOutput = (
     if (Array.isArray(value)) {
       for (const item of value) rewriteRefs(item);
     } else if (typeof value === "object" && value !== null) {
-      for (const [key, child] of Object.entries(value)) {
+      const object = value as Record<string, unknown>;
+      for (const [key, child] of Object.entries(object)) {
         if (
           key === "$ref" &&
           typeof child === "string" &&
           child.startsWith(prefix)
         ) {
           const name = names.get(child.slice(prefix.length));
-          if (name !== undefined)
-            (value as Record<string, unknown>)[key] =
-              `#/components/schemas/${name}`;
+          if (name !== undefined) {
+            object[key] = `#/components/schemas/${name}`;
+            const refs = outputRefs.get(name);
+            if (refs) refs.push(object);
+            else outputRefs.set(name, [object]);
+          }
         } else rewriteRefs(child);
       }
     }

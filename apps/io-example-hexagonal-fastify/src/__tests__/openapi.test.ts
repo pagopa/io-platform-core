@@ -125,7 +125,9 @@ describe("OpenAPI spec", () => {
       },
     };
 
-    expect(buildWidgetApiOpenApiDocument()).toMatchObject({
+    const document = buildWidgetApiOpenApiDocument();
+    expect(document.components?.schemas).not.toHaveProperty("FiscalCodeOutput");
+    expect(document).toMatchObject({
       components: {
         schemas: {
           FiscalCode: {
