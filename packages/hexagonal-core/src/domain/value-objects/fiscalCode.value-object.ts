@@ -6,12 +6,12 @@ export const FiscalCodeBrand = Symbol("FiscalCode");
 // Italian "codice fiscale" canonical pattern: 6 letters, 2 alnum, a month
 // control letter, 2 alnum (day/sex), province letter, 3 alnum, final check char.
 const cfRegex =
-  /^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$/i;
+  /^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$/;
 
 /**
  * Zod schema for an Italian fiscal code (codice fiscale).
  *
- * Accepts the canonical 16-character format (case-insensitive) and brands the
+ * Accepts the canonical 16-character uppercase format and brands the
  * result as `FiscalCode` so it cannot be confused with an arbitrary `string`.
  */
 export type FiscalCodeSchemaType = z.core.$ZodBranded<

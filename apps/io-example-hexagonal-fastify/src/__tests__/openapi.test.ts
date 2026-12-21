@@ -40,4 +40,38 @@ describe("OpenAPI spec", () => {
 
     expect(result.kind).toBe("unchanged");
   });
+
+  it("documents the fiscal code request and response with a shared component", () => {
+    const jsonContent = {
+      "application/json": {
+        schema: {
+          properties: {
+            fiscalCode: { $ref: "#/components/schemas/FiscalCode" },
+          },
+          required: ["fiscalCode"],
+        },
+      },
+    };
+
+    expect(buildWidgetApiOpenApiDocument()).toMatchObject({
+      components: {
+        schemas: {
+          FiscalCode: {
+            example: "RSSMRA85T10A562S",
+            pattern:
+              "^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$",
+            type: "string",
+          },
+        },
+      },
+      paths: {
+        "/api/v1/examples/fiscal-code/validate": {
+          post: {
+            requestBody: { content: jsonContent, required: true },
+            responses: { "200": { content: jsonContent } },
+          },
+        },
+      },
+    });
+  });
 });

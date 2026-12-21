@@ -16,6 +16,7 @@ import { listWidgetsContract } from "./adapters/inbound/list-widgets.handler.js"
 import { patchWidgetContract } from "./adapters/inbound/patch-widget.handler.js";
 import { refreshWidgetContract } from "./adapters/inbound/refresh-widget.handler.js";
 import { replaceWidgetContract } from "./adapters/inbound/replace-widget.handler.js";
+import { validateFiscalCodeContract } from "./adapters/inbound/validate-fiscal-code.handler.js";
 
 interface PackageJson {
   version: string;
@@ -47,6 +48,7 @@ export const widgetApiRoutes: readonly AnyRouteContract[] = [
   getWidgetSummaryContract,
   refreshWidgetContract,
   archiveWidgetContract,
+  validateFiscalCodeContract,
 ];
 
 /**
