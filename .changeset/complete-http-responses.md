@@ -8,6 +8,8 @@ Route contracts now support multiple success statuses and status-specific respon
 
 Fastify route mounts report missing or unexpected error statuses and undeclared mapper headers in TypeScript diagnostics. Routes without a compatible default response report that they need an explicit output mapper.
 
+OpenAPI success responses preserve component names and descriptive annotations declared with `.openapi()`.
+
 **Breaking changes:**
 
 - **Core:** Replace raw OpenAPI redirect header declarations with Zod objects. Use redirect entries for redirect statuses (301, 302, 303, 307 and 308) and only for those statuses.

@@ -16,6 +16,7 @@ import {
   getRefId,
   OpenApiGeneratorV3,
   OpenAPIRegistry,
+  zodToOpenAPIRegistry,
 } from "@asteasolutions/zod-to-openapi";
 import {
   assertResponseCategories,
@@ -53,6 +54,10 @@ export interface GenerateOptions {
 
 interface ComponentNames {
   inputNames: Set<string>;
+  outputDefinitions: Map<
+    string,
+    { definition: unknown; legacy: boolean; source: ZodType }
+  >;
   outputNames: Map<string, string>;
   outputRefs: Map<string, Record<string, unknown>[]>;
   reservedNames: Set<string>;
@@ -81,8 +86,13 @@ const reserveComponentNames = (
     }
   };
   const reserveOutput = (schema: ZodType) => {
-    for (const named of collectNamedSchemas(schema)) {
-      const id = readSchemaId(named);
+    const candidates = collectSchemas(
+      schema,
+      (child) => readOutputSchemaId(child) !== undefined,
+      true,
+    );
+    for (const named of candidates) {
+      const id = readOutputSchemaId(named);
       if (id !== undefined) reservedNames.add(id);
     }
   };
@@ -111,6 +121,7 @@ const reserveComponentNames = (
   for (const name of inputNames) reservedNames.add(name);
   return {
     inputNames,
+    outputDefinitions: new Map(),
     outputNames: new Map(),
     outputRefs: new Map(),
     reservedNames,
@@ -204,9 +215,101 @@ export const readSchemaId = (schema: ZodType): string | undefined => {
 export const collectNamedSchemas = (root: ZodType): readonly ZodType[] =>
   collectSchemas(root, (schema) => readSchemaId(schema) !== undefined);
 
+const readOutputSchemaId = (schema: z.core.$ZodType): string | undefined => {
+  const nativeId = z.globalRegistry.get(schema)?.id;
+  if (nativeId !== undefined) return nativeId;
+
+  const id = zodToOpenAPIRegistry.get(schema)?._internal?.refId;
+  if (id === undefined) return undefined;
+
+  const { def, parent } = schema._zod;
+  const carriesId = (related: z.core.$ZodType) =>
+    z.globalRegistry.get(related)?.id === id ||
+    zodToOpenAPIRegistry.get(related)?._internal?.refId === id;
+  // The extension copies legacy IDs onto clones and modifiers whose source
+  // Zod also converts. Keep the ID on the source, not on both instances.
+  if (parent && carriesId(parent)) return undefined;
+  if (
+    (def.type === "optional" ||
+      def.type === "nullable" ||
+      def.type === "default") &&
+    "innerType" in def &&
+    carriesId(def.innerType as z.core.$ZodType)
+  )
+    return undefined;
+  return id;
+};
+
+const outputAnnotationKeys = [
+  "title",
+  "description",
+  "example",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "externalDocs",
+] as const;
+
+const readOutputMetadata = (
+  schema: z.core.$ZodType,
+): undefined | z.core.JSONSchemaMeta => {
+  const native = z.globalRegistry.get(schema);
+  const legacy = zodToOpenAPIRegistry.get(schema);
+  if (legacy === undefined) return native;
+
+  let annotations: Record<string, unknown> | undefined;
+  for (const key of outputAnnotationKeys) {
+    const value = legacy[key];
+    if (value !== undefined && !(native && key in native)) {
+      (annotations ??= {})[key] = value;
+    }
+  }
+  const id = readOutputSchemaId(schema);
+  if (annotations === undefined && id === native?.id) return native;
+  return { ...annotations, ...native, ...(id === undefined ? {} : { id }) };
+};
+
+const createOutputMetadata = (aliasedLazyIds: Set<string>) => {
+  const metadata = z.registry<z.core.JSONSchemaMeta>();
+  const lazyAliases = new Map<
+    z.core.$ZodType["_zod"]["def"],
+    Map<string, z.core.$ZodType>
+  >();
+  metadata.get = (schema) => {
+    const annotations = readOutputMetadata(schema);
+    const id = annotations?.id;
+    const { def } = schema._zod;
+    if (
+      def.type !== "lazy" ||
+      id === undefined ||
+      z.globalRegistry.get(schema)?.id !== undefined
+    )
+      return annotations;
+
+    // The extension registers both the original lazy and its clone with the
+    // same definition and ID. Keep one name for that alias group per output.
+    let aliases = lazyAliases.get(def);
+    if (!aliases) {
+      aliases = new Map();
+      lazyAliases.set(def, aliases);
+    }
+    const representative = aliases.get(id);
+    if (representative === undefined) aliases.set(id, schema);
+    else if (representative !== schema) {
+      aliasedLazyIds.add(id);
+      const unnamed = { ...annotations };
+      delete unnamed.id;
+      return unnamed;
+    }
+    return annotations;
+  };
+  return metadata;
+};
+
 const collectSchemas = (
   root: ZodType,
   select: (schema: ZodType) => boolean,
+  includeOutputParents = false,
 ): readonly ZodType[] => {
   const result: ZodType[] = [];
   const visited = new Set<object>();
@@ -223,6 +326,7 @@ const collectSchemas = (
       | undefined;
     const def = _zod?.def as Record<string, unknown> | undefined;
     if (!def) return;
+    if (includeOutputParents) visit(_zod?.parent);
 
     // ZodObject – traverse shape properties. Zod v4 exposes `shape` as a plain
     // object; some builds expose it as a getter function, so handle both.
@@ -338,11 +442,11 @@ const omitStandardPattern: ResponseSchemaOverride = ({
 
 const compactResponseSchema: ResponseSchemaOverride = (context) => {
   const { jsonSchema, zodSchema } = context;
-  if (zodSchema._zod.def.type === "string") {
+  const { bag, def } = zodSchema._zod;
+  if (def.type === "string") {
     omitStandardPattern(context);
     return;
   }
-  const { bag, def } = zodSchema._zod;
   const metadata = z.globalRegistry.get(zodSchema);
   // OpenAPI defaults to allowing extra properties. Omit Zod's implicit
   // closure for strip objects, but keep explicit strictness and catchalls.
@@ -366,6 +470,117 @@ const compactResponseSchema: ResponseSchemaOverride = (context) => {
     delete jsonSchema.maximum;
 };
 
+const definitionPrefix = "#/definitions/";
+
+const outputSchemaOverride =
+  (
+    metadata: z.core.$ZodRegistry<z.core.JSONSchemaMeta>,
+  ): ResponseSchemaOverride =>
+  (context) => {
+    compactResponseSchema(context);
+    const { jsonSchema, zodSchema } = context;
+    if (zodSchema._zod.def.type !== "lazy") return;
+    const id = readOutputSchemaId(zodSchema);
+    if (id === undefined || metadata.get(zodSchema)?.id !== undefined) return;
+
+    // An unnamed lazy alias must enter through the named representative, just
+    // like recursive children of that representative do.
+    const $ref = `${definitionPrefix}${id}`;
+    if (
+      Object.keys(jsonSchema).every((key) => key === "allOf" || key === "$ref")
+    ) {
+      delete jsonSchema.allOf;
+      jsonSchema.$ref = $ref;
+    } else {
+      delete jsonSchema.$ref;
+      jsonSchema.allOf = [{ $ref }];
+    }
+  };
+
+const materializeLazyDefinitions = (
+  definitions: Record<string, z.core.JSONSchema.JSONSchema>,
+  aliasedIds: ReadonlySet<string>,
+  named: ReadonlyMap<string | undefined, ZodType>,
+): ReadonlySet<string> => {
+  const targets = new Set<string>();
+  for (const id of aliasedIds) {
+    const definition = definitions[id];
+    const branch = definition?.allOf;
+    const ref = branch?.[0]?.$ref;
+    if (
+      branch?.length !== 1 ||
+      typeof ref !== "string" ||
+      !ref.startsWith(definitionPrefix)
+    )
+      continue;
+    const targetId = ref.slice(definitionPrefix.length);
+    const target = definitions[targetId];
+    if (!target || named.has(targetId) || targetId === id) continue;
+    // Materialize the unnamed recursive shape at its public lazy name.
+    delete definition.allOf;
+    definitions[id] = { ...target, ...definition };
+    targets.add(targetId);
+  }
+  return targets;
+};
+
+const recordOutputDefinition = (
+  outputDefinitions: ComponentNames["outputDefinitions"],
+  name: string,
+  definition: unknown,
+  source: undefined | ZodType,
+): "conflict" | "register" | "reuse" => {
+  if (source === undefined) return "register";
+  const legacy = z.globalRegistry.get(source)?.id === undefined;
+  const previous = outputDefinitions.get(name);
+  if (previous && (legacy || previous.legacy)) {
+    // Re-converting the same recursive schema can allocate different
+    // anonymous names without changing the component's meaning.
+    if (
+      previous.source !== source &&
+      !isDeepStrictEqual(previous.definition, definition)
+    )
+      return "conflict";
+    if (legacy) previous.legacy = true;
+    return "reuse";
+  }
+  outputDefinitions.set(name, { definition, legacy, source });
+  return "register";
+};
+
+const visitSchemaChildren = (
+  schema: Record<string, unknown>,
+  visit: (value: unknown) => void,
+): void => {
+  // Only schema-valued keywords can contain component references. Instance
+  // values (e.g. examples and defaults) may themselves have a literal $ref.
+  for (const key of ["properties", "patternProperties", "dependentSchemas"]) {
+    const children = schema[key];
+    if (typeof children === "object" && children !== null) {
+      for (const child of Object.values(children)) visit(child);
+    }
+  }
+  for (const key of ["allOf", "anyOf", "oneOf", "prefixItems", "items"]) {
+    const children = schema[key];
+    if (Array.isArray(children)) {
+      for (const child of children) visit(child);
+    } else if (key === "items") visit(children);
+  }
+  for (const key of [
+    "additionalItems",
+    "additionalProperties",
+    "contains",
+    "else",
+    "if",
+    "not",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+  ])
+    visit(schema[key]);
+};
+
 /** Generate output JSON Schema without executing response decoders. */
 const responseOutput = (
   schema: z.ZodObject,
@@ -373,13 +588,22 @@ const responseOutput = (
   operationId: string,
   status: string,
   part: "body" | "headers",
-  { inputNames, outputNames, outputRefs, reservedNames }: ComponentNames,
+  {
+    inputNames,
+    outputDefinitions,
+    outputNames,
+    outputRefs,
+    reservedNames,
+  }: ComponentNames,
 ) => {
+  const aliasedLazyIds = new Set<string>();
+  const metadata = createOutputMetadata(aliasedLazyIds);
   const output = (() => {
     try {
       return z.toJSONSchema(schema, {
         io: "output",
-        override: compactResponseSchema,
+        metadata,
+        override: outputSchemaOverride(metadata),
         target: "openapi-3.0",
       });
     } catch (error) {
@@ -393,8 +617,24 @@ const responseOutput = (
   const properties = output.properties ?? {};
   if (!output.definitions) return { properties, required };
 
-  const named = new Set(collectNamedSchemas(schema).map(readSchemaId));
-  const definitions = Object.entries(output.definitions);
+  const named = new Map(
+    collectSchemas(
+      schema,
+      (child) => readOutputSchemaId(child) !== undefined,
+      true,
+    ).map((child) => [readOutputSchemaId(child), child] as const),
+  );
+  // Zod's shared JSON Schema type does not declare OpenAPI 3.0 definitions.
+  const outputDefinitionsById = output.definitions as Record<
+    string,
+    z.core.JSONSchema.JSONSchema
+  >;
+  const anonymousLazyTargets = materializeLazyDefinitions(
+    outputDefinitionsById,
+    aliasedLazyIds,
+    named,
+  );
+  const definitions = Object.entries(outputDefinitionsById);
   const names = new Map<string, string>();
   for (const [id] of definitions) {
     if (!named.has(id)) {
@@ -410,38 +650,74 @@ const responseOutput = (
     }
     names.set(id, name);
   }
-  const prefix = "#/definitions/";
+  const hasLegacyCompositionRef = (value: unknown): boolean => {
+    if (typeof value !== "object" || value === null) return false;
+    const object = value as Record<string, unknown>;
+    const ref = object.$ref;
+    if (typeof ref === "string" && ref.startsWith(definitionPrefix)) {
+      const source = named.get(ref.slice(definitionPrefix.length));
+      if (source && z.globalRegistry.get(source)?.id === undefined) return true;
+    }
+    return [object.allOf, object.anyOf, object.oneOf].some(
+      (branches) =>
+        Array.isArray(branches) && branches.some(hasLegacyCompositionRef),
+    );
+  };
   const rewriteRefs = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      for (const item of value) rewriteRefs(item);
-    } else if (typeof value === "object" && value !== null) {
-      const object = value as Record<string, unknown>;
-      for (const [key, child] of Object.entries(object)) {
-        if (
-          key === "$ref" &&
-          typeof child === "string" &&
-          child.startsWith(prefix)
-        ) {
-          const name = names.get(child.slice(prefix.length));
-          if (name !== undefined) {
-            object[key] = `#/components/schemas/${name}`;
-            const refs = outputRefs.get(name);
-            if (refs) refs.push(object);
-            else outputRefs.set(name, [object]);
-          }
-        } else rewriteRefs(child);
+    if (typeof value !== "object" || value === null) return;
+    const object = value as Record<string, unknown>;
+    if (
+      object.nullable === true &&
+      object.type === undefined &&
+      Array.isArray(object.allOf) &&
+      object.allOf.some(hasLegacyCompositionRef)
+    ) {
+      // An untyped nullable does not let null through the referenced schema.
+      // Retain every existing constraint in the non-null branch.
+      const { allOf, anyOf, oneOf } = object;
+      object.anyOf = [
+        {
+          allOf,
+          ...(anyOf === undefined ? {} : { anyOf }),
+          ...(oneOf === undefined ? {} : { oneOf }),
+        },
+        { enum: [null], nullable: true, type: "string" },
+      ];
+      delete object.allOf;
+      delete object.oneOf;
+      delete object.nullable;
+    }
+    const ref = object.$ref;
+    if (typeof ref === "string" && ref.startsWith(definitionPrefix)) {
+      const name = names.get(ref.slice(definitionPrefix.length));
+      if (name !== undefined) {
+        object.$ref = `#/components/schemas/${name}`;
+        const refs = outputRefs.get(name);
+        if (refs) refs.push(object);
+        else outputRefs.set(name, [object]);
       }
     }
+    visitSchemaChildren(object, rewriteRefs);
   };
+  for (const [, definition] of definitions) rewriteRefs(definition);
+  for (const property of Object.values(properties)) rewriteRefs(property);
   for (const [id, definition] of definitions) {
-    rewriteRefs(definition);
-    registry.registerComponent(
-      "schemas",
-      names.get(id) ?? id,
-      definition as never,
+    const name = names.get(id) ?? id;
+    if (anonymousLazyTargets.has(id) && !outputRefs.has(name)) continue;
+    const registration = recordOutputDefinition(
+      outputDefinitions,
+      name,
+      definition,
+      named.get(id),
     );
+    if (registration === "conflict") {
+      throw new Error(
+        `Cannot document output ${part} for ${operationId} (${status}): conflicting response component "${name}"`,
+      );
+    }
+    if (registration === "register")
+      registry.registerComponent("schemas", name, definition as never);
   }
-  rewriteRefs(properties);
   return { properties, required };
 };
 

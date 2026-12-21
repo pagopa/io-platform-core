@@ -672,6 +672,375 @@ describe("shared request and response components", () => {
   });
 });
 
+describe("legacy OpenAPI response annotations", () => {
+  it("preserves OpenAPI names and annotations on response bodies", () => {
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "get",
+          operationId: "getExample",
+          path: "/example",
+          request: {},
+          response: {
+            200: z
+              .object({ id: z.string().openapi({ example: "example-123" }) })
+              .openapi("AnExampleResponse", {
+                description: "An example response",
+              }),
+          },
+        }),
+      ],
+    });
+    expect(document.paths?.["/example"]?.get?.responses?.["200"]).toMatchObject(
+      {
+        content: {
+          "application/json": {
+            schema: { $ref: "#/components/schemas/AnExampleResponse" },
+          },
+        },
+      },
+    );
+    expect(document.components?.schemas?.AnExampleResponse).toMatchObject({
+      description: "An example response",
+      properties: { id: { example: "example-123", type: "string" } },
+      required: ["id"],
+      type: "object",
+    });
+  });
+
+  it("keeps OpenAPI-annotated request and response shapes separate", () => {
+    const shared = z
+      .object({ name: z.string().default("anonimo") })
+      .openapi("SharedLegacy", { description: "Shared schema" });
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "post",
+          operationId: "sharedLegacy",
+          path: "/shared-legacy",
+          request: { body: shared },
+          response: { 200: shared },
+        }),
+      ],
+    });
+    const operation = document.paths?.["/shared-legacy"]?.post;
+    const schemas = document.components?.schemas;
+    expect(operation?.requestBody).toMatchObject({
+      content: {
+        "application/json": {
+          schema: { $ref: "#/components/schemas/SharedLegacy" },
+        },
+      },
+    });
+    expect(schemas?.SharedLegacy).toMatchObject({
+      properties: { name: { default: "anonimo", type: "string" } },
+    });
+    expect(schemas?.SharedLegacy).not.toHaveProperty(
+      "required",
+      expect.arrayContaining(["name"]),
+    );
+    expect(operation?.responses?.["200"]).toMatchObject({
+      content: {
+        "application/json": {
+          schema: { $ref: "#/components/schemas/SharedLegacyOutput" },
+        },
+      },
+    });
+    expect(schemas?.SharedLegacyOutput).toMatchObject({
+      description: "Shared schema",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    });
+  });
+
+  it("reuses an OpenAPI-named response field through an optional wrapper", () => {
+    const item = z.string().openapi("ReusableItem");
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "get",
+          operationId: "getReusableItem",
+          path: "/reusable-item",
+          request: {},
+          response: { 200: z.object({ item, maybeItem: item.optional() }) },
+        }),
+      ],
+    });
+    const itemRef = { $ref: "#/components/schemas/ReusableItem" };
+    expect(
+      document.paths?.["/reusable-item"]?.get?.responses?.["200"],
+    ).toMatchObject({
+      content: {
+        "application/json": {
+          schema: {
+            properties: { item: itemRef, maybeItem: { allOf: [itemRef] } },
+            required: ["item"],
+          },
+        },
+      },
+    });
+    expect(document.components?.schemas?.ReusableItem).toMatchObject({
+      type: "string",
+    });
+  });
+
+  it("preserves names on schemas with native metadata or refinements", () => {
+    const annotated = z
+      .string()
+      .openapi("AnnotatedItem", { description: "legacy" })
+      .meta({ description: "native" });
+    const refined = z
+      .string()
+      .openapi("RefinedItem", { description: "Minimum length" })
+      .min(3);
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "get",
+          operationId: "getAnnotatedItems",
+          path: "/annotated-items",
+          request: {},
+          response: { 200: z.object({ annotated, refined }) },
+        }),
+      ],
+    });
+    expect(
+      document.paths?.["/annotated-items"]?.get?.responses?.["200"],
+    ).toMatchObject({
+      content: {
+        "application/json": {
+          schema: {
+            properties: {
+              annotated: {
+                allOf: [{ $ref: "#/components/schemas/AnnotatedItem" }],
+                description: "native",
+              },
+              refined: {
+                allOf: [{ $ref: "#/components/schemas/RefinedItem" }],
+                minLength: 3,
+              },
+            },
+          },
+        },
+      },
+    });
+    const schemas = document.components?.schemas;
+    expect(schemas).toMatchObject({
+      AnnotatedItem: { description: "legacy", type: "string" },
+      RefinedItem: { description: "Minimum length", type: "string" },
+    });
+    expect(schemas?.RefinedItem).not.toHaveProperty("minLength");
+  });
+
+  it("rejects different responses that claim the same component name", () => {
+    expect(() =>
+      buildOpenApiDocument({
+        document: { info: { title: "Test", version: "1" } },
+        routes: [
+          defineRoute({
+            method: "get",
+            operationId: "getFirstClaim",
+            path: "/first-claim",
+            request: {},
+            response: {
+              200: z.object({ id: z.string() }).openapi("ConflictingResponse"),
+            },
+          }),
+          defineRoute({
+            method: "get",
+            operationId: "getSecondClaim",
+            path: "/second-claim",
+            request: {},
+            response: {
+              200: z.object({ id: z.number() }).openapi("ConflictingResponse"),
+            },
+          }),
+        ],
+      }),
+    ).toThrow(/ConflictingResponse/);
+  });
+});
+
+describe("wrapped and recursive legacy response schemas", () => {
+  it("keeps null as an alternative to a named response field", () => {
+    const item = z.string().openapi("Item");
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "get",
+          operationId: "getNullableItem",
+          path: "/nullable-item",
+          request: {},
+          response: {
+            200: z.object({
+              defaultNullableItem: item.default("fallback").nullable(),
+              item,
+              nullableItem: item.nullable(),
+              optionalNullableItem: item.optional().nullable(),
+              readonlyNullableItem: item.readonly().nullable(),
+            }),
+          },
+        }),
+      ],
+    });
+    const itemRef = { $ref: "#/components/schemas/Item" };
+    const nullableItemSchema = {
+      anyOf: expect.arrayContaining([
+        { allOf: [itemRef] },
+        { enum: [null], nullable: true, type: "string" },
+      ]),
+    };
+    expect(
+      document.paths?.["/nullable-item"]?.get?.responses?.["200"],
+    ).toMatchObject({
+      content: {
+        "application/json": {
+          schema: {
+            properties: {
+              defaultNullableItem: {
+                ...nullableItemSchema,
+                default: "fallback",
+              },
+              item: itemRef,
+              nullableItem: nullableItemSchema,
+              optionalNullableItem: nullableItemSchema,
+              readonlyNullableItem: {
+                ...nullableItemSchema,
+                readOnly: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    const component = document.components?.schemas?.Item;
+    expect(component).toMatchObject({ type: "string" });
+    expect(component).not.toHaveProperty("nullable", true);
+  });
+
+  it("reuses a named response that encloses an unnamed recursive schema", () => {
+    const node: z.ZodType = z.lazy(() =>
+      z.object({ children: z.array(node), label: z.string() }),
+    );
+    const response = z.object({ root: node }).openapi("RecursiveResponse");
+    const paths = ["/first-tree", "/second-tree"] as const;
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: paths.map((path, index) =>
+        defineRoute({
+          method: "get",
+          operationId: `getTree${index}`,
+          path,
+          request: {},
+          response: { 200: response },
+        }),
+      ),
+    });
+    for (const path of paths) {
+      expect(document.paths?.[path]?.get?.responses?.["200"]).toMatchObject({
+        content: {
+          "application/json": {
+            schema: { $ref: "#/components/schemas/RecursiveResponse" },
+          },
+        },
+      });
+    }
+    const schemas = document.components?.schemas;
+    const { properties } = z
+      .object({
+        properties: z.object({ root: z.object({ $ref: z.string() }) }),
+      })
+      .parse(schemas?.RecursiveResponse);
+    const { $ref: nodeRef } = properties.root;
+    expect(nodeRef).toMatch(/^#\/components\/schemas\/.+/);
+    expect(schemas?.[nodeRef.split("/").at(-1) ?? ""]).toMatchObject({
+      properties: {
+        children: { items: { $ref: nodeRef }, type: "array" },
+        label: { type: "string" },
+      },
+      type: "object",
+    });
+  });
+
+  it("points a named lazy response and its recursive child to one component", () => {
+    const node: z.ZodType = z.lazy(() =>
+      z.object({ children: z.array(node), label: z.string() }),
+    );
+    const response = node.openapi("Node");
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "get",
+          operationId: "getNamedNode",
+          path: "/named-node",
+          request: {},
+          response: { 200: response },
+        }),
+      ],
+    });
+    const nodeRef = { $ref: "#/components/schemas/Node" };
+    expect(
+      document.paths?.["/named-node"]?.get?.responses?.["200"],
+    ).toMatchObject({
+      content: { "application/json": { schema: nodeRef } },
+    });
+    expect(document.components?.schemas?.Node).toMatchObject({
+      properties: {
+        children: { items: nodeRef, type: "array" },
+        label: { type: "string" },
+      },
+      type: "object",
+    });
+  });
+});
+
+describe("reference-like response examples", () => {
+  it("rewrites schema references without changing literal example values", () => {
+    const example = { $ref: "#/definitions/RefPayload" };
+    const child = z.string().openapi("ExampleField");
+    const payload = z
+      .object({ $ref: z.literal(example.$ref), example: child.optional() })
+      .openapi("RefPayload", { example });
+    const document = buildOpenApiDocument({
+      document: { info: { title: "Test", version: "1" } },
+      routes: [
+        defineRoute({
+          method: "get",
+          operationId: "getRefPayload",
+          path: "/ref-payload",
+          request: {},
+          response: { 200: payload },
+        }),
+      ],
+    });
+    expect(
+      document.paths?.["/ref-payload"]?.get?.responses?.["200"],
+    ).toMatchObject({
+      content: {
+        "application/json": {
+          schema: { $ref: "#/components/schemas/RefPayload" },
+        },
+      },
+    });
+    expect(document.components?.schemas).toMatchObject({
+      ExampleField: { type: "string" },
+      RefPayload: {
+        example,
+        properties: {
+          $ref: { enum: [example.$ref] },
+          example: { allOf: [{ $ref: "#/components/schemas/ExampleField" }] },
+        },
+      },
+    });
+  });
+});
+
 describe("output and redirect category regressions", () => {
   it("generates quoted numeric statuses and rejects quoted invalid redirects", () => {
     const document = buildOpenApiDocument({
