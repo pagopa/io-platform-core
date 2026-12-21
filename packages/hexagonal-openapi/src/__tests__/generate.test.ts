@@ -791,7 +791,7 @@ describe("legacy OpenAPI response annotations", () => {
   });
 });
 
-describe("wrapped and recursive legacy response schemas", () => {
+describe("wrapped legacy response schemas", () => {
   it("preserves named wrapper and clone annotations at their use sites", () => {
     const item = z.string().openapi("Item");
     const annotated = z
@@ -860,6 +860,54 @@ describe("wrapped and recursive legacy response schemas", () => {
     expect(schemas?.Item).toEqual({ type: "string" });
     expect(schemas?.RefinedItem).not.toHaveProperty("minLength");
   });
+});
+
+describe("legacy recursive response schemas", () => {
+  const prefix = "#/components/schemas/";
+  const ref = z.object({
+    $ref: z
+      .string()
+      .startsWith(prefix)
+      .min(prefix.length + 1),
+  });
+  const shape = (items: { $ref: string }) => ({
+    properties: {
+      children: { items, type: "array" },
+      label: { type: "string" },
+    },
+    required: ["children", "label"],
+    type: "object",
+  });
+  const schemaPath = ["content", "application/json", "schema"];
+  const bareRef = ref.strict();
+  const alias = z.union([
+    bareRef,
+    z.strictObject({ allOf: z.tuple([bareRef]) }),
+  ]);
+  const resolve = (
+    start: { $ref: string },
+    components: Record<string, unknown> | undefined,
+  ) => {
+    const visited = new Set<string>();
+    let current = start;
+    while (true) {
+      const component = current.$ref.slice(prefix.length);
+      strictEqual(/^[A-Za-z0-9._-]+$/.test(component), true);
+      strictEqual(visited.has(component), false, `Alias cycle at ${component}`);
+      visited.add(component);
+      strictEqual(
+        components && Object.hasOwn(components, component),
+        true,
+        `Missing schema component: ${component}`,
+      );
+      const schema = components?.[component];
+      const link = alias.safeParse(schema);
+      if (!link.success) {
+        return { ref: current, schema };
+      }
+      current = "$ref" in link.data ? link.data : link.data.allOf[0];
+    }
+  };
 
   it("resolves repeated and public recursive response references", () => {
     const child: z.ZodType = z.lazy(() =>
@@ -869,29 +917,25 @@ describe("wrapped and recursive legacy response schemas", () => {
     const node: z.ZodType = z
       .lazy(() => z.object({ children: z.array(node), label: z.string() }))
       .openapi("Node");
+    const description = "A recursively composed node";
+    const anonymous: z.ZodType = z.lazy(() => target);
+    const composed: z.ZodType = z
+      .lazy(() => target)
+      .openapi("ComposedNode", { description });
+    const target = z.object({
+      children: z.array(composed),
+      label: z.string(),
+      self: anonymous.optional(),
+    });
     const document = buildResponseDocument([
       responseRoute("first-tree", repeated),
       responseRoute("second-tree", repeated),
       responseRoute("named-node", node),
+      responseRoute("first-composed-node", composed),
+      responseRoute("second-composed-node", composed),
     ]);
     const schemas = document.components?.schemas;
-    const prefix = "#/components/schemas/";
-    const ref = z.object({
-      $ref: z
-        .string()
-        .startsWith(prefix)
-        .min(prefix.length + 1),
-    });
     const nodeRef = { $ref: `${prefix}Node` };
-    const shape = (items: { $ref: string }) => ({
-      properties: {
-        children: { items, type: "array" },
-        label: { type: "string" },
-      },
-      required: ["children", "label"],
-      type: "object",
-    });
-    const schemaPath = ["content", "application/json", "schema"];
     for (const path of ["/first-tree", "/second-tree"]) {
       expect(document.paths?.[path]?.get?.responses?.["200"]).toHaveProperty(
         schemaPath,
@@ -913,7 +957,60 @@ describe("wrapped and recursive legacy response schemas", () => {
     expect(
       document.paths?.["/named-node"]?.get?.responses?.["200"],
     ).toHaveProperty(schemaPath, nodeRef);
-    expect(schemas?.Node).toEqual(shape(nodeRef));
+    expect(resolve(nodeRef, schemas).schema).toEqual(shape(nodeRef));
+
+    const composedRef = { $ref: `${prefix}ComposedNode` };
+    for (const path of ["/first-composed-node", "/second-composed-node"]) {
+      expect(document.paths?.[path]?.get?.responses?.["200"]).toHaveProperty(
+        schemaPath,
+        composedRef,
+      );
+    }
+    const {
+      allOf: [targetRef],
+    } = z
+      .strictObject({
+        allOf: z.tuple([bareRef]),
+        description: z.literal(description),
+      })
+      .parse(schemas?.ComposedNode);
+    const resolved = resolve(targetRef, schemas);
+    const concrete = shape(composedRef);
+    expect(resolved.schema).toEqual({
+      ...concrete,
+      properties: {
+        ...concrete.properties,
+        self: { allOf: [resolved.ref] },
+      },
+    });
+  });
+
+  it("reuses equivalent recursive response components and rejects conflicts", () => {
+    const makeSharedNode = (label: z.ZodType) => {
+      const original: z.ZodType = z.lazy(() => sharedShape);
+      const sharedShape = z.object({ children: z.array(original), label });
+      return original.openapi("SharedNode");
+    };
+    const shared = buildResponseDocument([
+      responseRoute("first-shared-node", makeSharedNode(z.string())),
+      responseRoute("second-shared-node", makeSharedNode(z.string())),
+    ]);
+    const sharedRef = { $ref: `${prefix}SharedNode` };
+    for (const path of ["/first-shared-node", "/second-shared-node"]) {
+      expect(shared.paths?.[path]?.get?.responses?.["200"]).toHaveProperty(
+        schemaPath,
+        sharedRef,
+      );
+    }
+    expect(resolve(sharedRef, shared.components?.schemas).schema).toEqual(
+      shape(sharedRef),
+    );
+    expect(() =>
+      buildResponseDocument([
+        responseRoute("first-shared-node", makeSharedNode(z.string())),
+        responseRoute("second-shared-node", makeSharedNode(z.number())),
+      ]),
+    ).toThrow('conflicting response component "SharedNode"');
   });
 });
 
