@@ -1,5 +1,11 @@
 # @pagopa/hexagonal-core
 
+## 0.8.1
+
+### Patch Changes
+
+- 69f556f: **Bugfix** FiscalCodeSchema now rejects lowercase and mixed-case fiscal codes instead of accepting them unchanged. Uppercase codes matching the legacy format remain accepted.
+
 ## 0.8.0
 
 ### Minor Changes
