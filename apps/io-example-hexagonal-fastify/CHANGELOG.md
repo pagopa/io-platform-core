@@ -1,5 +1,14 @@
 # io-example-hexagonal-fastify
 
+## 0.0.8
+
+### Patch Changes
+
+- Updated dependencies [9c13ef6]
+  - @pagopa/hexagonal-core@0.9.0
+  - @pagopa/hexagonal-fastify@0.5.0
+  - @pagopa/hexagonal-openapi@0.2.0
+
 ## 0.0.7
 
 ### Patch Changes
