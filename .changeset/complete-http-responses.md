@@ -8,7 +8,7 @@ Route contracts now support multiple success statuses and status-specific respon
 
 Fastify route mounts report missing or unexpected error statuses and undeclared mapper headers in TypeScript diagnostics. Routes without a compatible default response report that they need an explicit output mapper.
 
-OpenAPI success responses preserve component names and descriptive annotations declared with `.openapi()`.
+OpenAPI success responses preserve component names and descriptive annotations declared with `.openapi()`. Named recursive outputs retain their shape and reference the public component from both the response and recursive children, even when the shape is defined through composition.
 
 **Breaking changes:**
 

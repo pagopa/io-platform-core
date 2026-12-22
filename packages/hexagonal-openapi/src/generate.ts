@@ -56,7 +56,12 @@ interface ComponentNames {
   inputNames: Set<string>;
   outputDefinitions: Map<
     string,
-    { definition: unknown; legacy: boolean; source: ZodType }
+    {
+      definition: z.core.JSONSchema.JSONSchema;
+      legacy: boolean;
+      source: ZodType;
+      target: undefined | z.core.JSONSchema.JSONSchema;
+    }
   >;
   outputNames: Map<string, string>;
   outputRefs: Map<string, Record<string, unknown>[]>;
@@ -269,7 +274,7 @@ const readOutputMetadata = (
   return { ...annotations, ...native, ...(id === undefined ? {} : { id }) };
 };
 
-const createOutputMetadata = (aliasedLazyIds: Set<string>) => {
+const createOutputMetadata = () => {
   const metadata = z.registry<z.core.JSONSchemaMeta>();
   const lazyAliases = new Map<
     z.core.$ZodType["_zod"]["def"],
@@ -296,7 +301,6 @@ const createOutputMetadata = (aliasedLazyIds: Set<string>) => {
     const representative = aliases.get(id);
     if (representative === undefined) aliases.set(id, schema);
     else if (representative !== schema) {
-      aliasedLazyIds.add(id);
       const unnamed = { ...annotations };
       delete unnamed.id;
       return unnamed;
@@ -471,10 +475,15 @@ const compactResponseSchema: ResponseSchemaOverride = (context) => {
 };
 
 const definitionPrefix = "#/definitions/";
+const definitionId = (ref: unknown) =>
+  typeof ref === "string" && ref.startsWith(definitionPrefix)
+    ? ref.slice(definitionPrefix.length)
+    : undefined;
 
 const outputSchemaOverride =
   (
     metadata: z.core.$ZodRegistry<z.core.JSONSchemaMeta>,
+    onLazyRedirect: (id: string) => void,
   ): ResponseSchemaOverride =>
   (context) => {
     compactResponseSchema(context);
@@ -485,6 +494,7 @@ const outputSchemaOverride =
 
     // An unnamed lazy alias must enter through the named representative, just
     // like recursive children of that representative do.
+    onLazyRedirect(id);
     const $ref = `${definitionPrefix}${id}`;
     if (
       Object.keys(jsonSchema).every((key) => key === "allOf" || key === "$ref")
@@ -497,38 +507,36 @@ const outputSchemaOverride =
     }
   };
 
-const materializeLazyDefinitions = (
-  definitions: Record<string, z.core.JSONSchema.JSONSchema>,
-  aliasedIds: ReadonlySet<string>,
+// Compare the concrete shape without changing the emitted component graph.
+const comparableOutput = (
+  definition: z.core.JSONSchema.JSONSchema,
+  target: undefined | z.core.JSONSchema.JSONSchema,
+) => {
+  if (!target) return definition;
+  const annotations = { ...definition };
+  delete annotations.allOf;
+  return { ...target, ...annotations };
+};
+
+const rememberLazyTarget = (
+  targets: Map<string, undefined | z.core.JSONSchema.JSONSchema> | undefined,
+  id: string,
+  definition: z.core.JSONSchema.JSONSchema,
   named: ReadonlyMap<string | undefined, ZodType>,
-): ReadonlySet<string> => {
-  const targets = new Set<string>();
-  for (const id of aliasedIds) {
-    const definition = definitions[id];
-    const branch = definition?.allOf;
-    const ref = branch?.[0]?.$ref;
-    if (
-      branch?.length !== 1 ||
-      typeof ref !== "string" ||
-      !ref.startsWith(definitionPrefix)
-    )
-      continue;
-    const targetId = ref.slice(definitionPrefix.length);
-    const target = definitions[targetId];
-    if (!target || named.has(targetId) || targetId === id) continue;
-    // Materialize the unnamed recursive shape at its public lazy name.
-    delete definition.allOf;
-    definitions[id] = { ...target, ...definition };
-    targets.add(targetId);
-  }
-  return targets;
+  emitted: Readonly<Record<string, z.core.JSONSchema.JSONSchema>>,
+): void => {
+  if (!targets?.has(id) || definition.allOf?.length !== 1) return;
+  const targetId = definitionId(definition.allOf[0]?.$ref);
+  if (targetId !== undefined && !named.has(targetId))
+    targets.set(id, emitted[targetId]);
 };
 
 const recordOutputDefinition = (
   outputDefinitions: ComponentNames["outputDefinitions"],
   name: string,
-  definition: unknown,
+  definition: z.core.JSONSchema.JSONSchema,
   source: undefined | ZodType,
+  target: undefined | z.core.JSONSchema.JSONSchema,
 ): "conflict" | "register" | "reuse" => {
   if (source === undefined) return "register";
   const legacy = z.globalRegistry.get(source)?.id === undefined;
@@ -538,13 +546,16 @@ const recordOutputDefinition = (
     // anonymous names without changing the component's meaning.
     if (
       previous.source !== source &&
-      !isDeepStrictEqual(previous.definition, definition)
+      !isDeepStrictEqual(
+        comparableOutput(previous.definition, previous.target),
+        comparableOutput(definition, target),
+      )
     )
       return "conflict";
     if (legacy) previous.legacy = true;
     return "reuse";
   }
-  outputDefinitions.set(name, { definition, legacy, source });
+  outputDefinitions.set(name, { definition, legacy, source, target });
   return "register";
 };
 
@@ -596,14 +607,18 @@ const responseOutput = (
     reservedNames,
   }: ComponentNames,
 ) => {
-  const aliasedLazyIds = new Set<string>();
-  const metadata = createOutputMetadata(aliasedLazyIds);
+  const metadata = createOutputMetadata();
+  const lazy: {
+    targets?: Map<string, undefined | z.core.JSONSchema.JSONSchema>;
+  } = {};
   const output = (() => {
     try {
       return z.toJSONSchema(schema, {
         io: "output",
         metadata,
-        override: outputSchemaOverride(metadata),
+        override: outputSchemaOverride(metadata, (id) => {
+          (lazy.targets ??= new Map()).set(id, undefined);
+        }),
         target: "openapi-3.0",
       });
     } catch (error) {
@@ -625,16 +640,10 @@ const responseOutput = (
     ).map((child) => [readOutputSchemaId(child), child] as const),
   );
   // Zod's shared JSON Schema type does not declare OpenAPI 3.0 definitions.
-  const outputDefinitionsById = output.definitions as Record<
-    string,
-    z.core.JSONSchema.JSONSchema
+  const emitted = output.definitions as Readonly<
+    Record<string, z.core.JSONSchema.JSONSchema>
   >;
-  const anonymousLazyTargets = materializeLazyDefinitions(
-    outputDefinitionsById,
-    aliasedLazyIds,
-    named,
-  );
-  const definitions = Object.entries(outputDefinitionsById);
+  const definitions = Object.entries(emitted);
   const names = new Map<string, string>();
   for (const [id] of definitions) {
     if (!named.has(id)) {
@@ -653,11 +662,9 @@ const responseOutput = (
   const hasLegacyCompositionRef = (value: unknown): boolean => {
     if (typeof value !== "object" || value === null) return false;
     const object = value as Record<string, unknown>;
-    const ref = object.$ref;
-    if (typeof ref === "string" && ref.startsWith(definitionPrefix)) {
-      const source = named.get(ref.slice(definitionPrefix.length));
-      if (source && z.globalRegistry.get(source)?.id === undefined) return true;
-    }
+    const id = definitionId(object.$ref);
+    const source = id === undefined ? undefined : named.get(id);
+    if (source && z.globalRegistry.get(source)?.id === undefined) return true;
     return [object.allOf, object.anyOf, object.oneOf].some(
       (branches) =>
         Array.isArray(branches) && branches.some(hasLegacyCompositionRef),
@@ -687,28 +694,29 @@ const responseOutput = (
       delete object.oneOf;
       delete object.nullable;
     }
-    const ref = object.$ref;
-    if (typeof ref === "string" && ref.startsWith(definitionPrefix)) {
-      const name = names.get(ref.slice(definitionPrefix.length));
-      if (name !== undefined) {
-        object.$ref = `#/components/schemas/${name}`;
-        const refs = outputRefs.get(name);
-        if (refs) refs.push(object);
-        else outputRefs.set(name, [object]);
-      }
+    const id = definitionId(object.$ref);
+    const name = id === undefined ? undefined : names.get(id);
+    if (name !== undefined) {
+      object.$ref = `#/components/schemas/${name}`;
+      const refs = outputRefs.get(name);
+      if (refs) refs.push(object);
+      else outputRefs.set(name, [object]);
     }
     visitSchemaChildren(object, rewriteRefs);
   };
-  for (const [, definition] of definitions) rewriteRefs(definition);
+  for (const [id, definition] of definitions) {
+    rememberLazyTarget(lazy.targets, id, definition, named, emitted);
+    rewriteRefs(definition);
+  }
   for (const property of Object.values(properties)) rewriteRefs(property);
   for (const [id, definition] of definitions) {
     const name = names.get(id) ?? id;
-    if (anonymousLazyTargets.has(id) && !outputRefs.has(name)) continue;
     const registration = recordOutputDefinition(
       outputDefinitions,
       name,
       definition,
       named.get(id),
+      lazy.targets?.get(id),
     );
     if (registration === "conflict") {
       throw new Error(
