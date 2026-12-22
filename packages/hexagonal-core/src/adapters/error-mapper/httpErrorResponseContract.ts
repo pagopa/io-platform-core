@@ -13,7 +13,7 @@ import type {
 import { GenericError } from "../../domain/errors/index.js";
 import { ProblemDetailsSchema } from "../http-responses/problemDetails.schema.js";
 import {
-  getEntrySchema,
+  getOptionalEntrySchema,
   isRedirectEntry,
 } from "../route-contract/routeContract.js";
 import { mapErrorToHttpResponse } from "./errorMapper.js";
@@ -21,7 +21,7 @@ import { mapErrorToHttpResponse } from "./errorMapper.js";
 /**
  * Validates an already mapped HTTP error against the response entry declared
  * for its status. The result is a server-side contract error when the status
- * is missing, is a redirect, or rejects either the mapped input or its output.
+ * has no body schema or the schema rejects the mapped input or output.
  */
 export const validateHttpErrorResponseAgainstContract = async (
   response: HttpErrorResponse,
@@ -29,7 +29,12 @@ export const validateHttpErrorResponseAgainstContract = async (
 ): Promise<Result<HttpErrorResponse, BaseError>> => {
   const entry = responseMap[response.status];
 
-  if (entry === undefined || isRedirectEntry(entry)) {
+  const schema =
+    entry === undefined || isRedirectEntry(entry)
+      ? undefined
+      : getOptionalEntrySchema(entry);
+
+  if (!schema) {
     return err(
       new GenericError(
         `HTTP error status ${response.status} is not declared as a response body.`,
@@ -37,9 +42,7 @@ export const validateHttpErrorResponseAgainstContract = async (
     );
   }
 
-  const result = await getEntrySchema(entry)["~standard"].validate(
-    response.jsonBody,
-  );
+  const result = await schema["~standard"].validate(response.jsonBody);
 
   if (result.issues) {
     return err(

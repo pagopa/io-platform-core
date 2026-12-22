@@ -6,7 +6,6 @@ import {
   mountFastifyRoute,
   ProblemJson,
 } from "@pagopa/hexagonal-fastify";
-import { z } from "zod";
 
 import type { ArchiveWidgetUseCase } from "../../application/use-cases/archive-widget.use-case.js";
 
@@ -19,7 +18,7 @@ export const archiveWidgetContract = defineRoute({
   operationId: "archiveWidget",
   path: "/api/v1/widgets/{id}/archive",
   request: { path: WidgetIdPathSchema },
-  response: { 204: z.object({}), 400: ProblemJson, 500: ProblemJson },
+  response: { 204: {}, 400: ProblemJson, 500: ProblemJson },
   summary: "Archive a widget",
   tags: ["widgets"],
 });

@@ -244,6 +244,17 @@ describe("validateHttpErrorResponseAgainstContract", () => {
     expect(result.isErr()).toBe(true);
   });
 
+  it("returns a contract error for a status without a body schema", async () => {
+    const response = mapErrorToHttpResponse()(new AuthenticationError());
+    const result = await validateHttpErrorResponseAgainstContract(response, {
+      401: {},
+    });
+
+    expect(result._unsafeUnwrapErr().message).toBe(
+      "Generic error: HTTP error status 401 is not declared as a response body.",
+    );
+  });
+
   it("rejects a schema that fails at runtime", async () => {
     const response = mapErrorToHttpResponse()(new AuthenticationError());
     const schema = ProblemJson.refine(() => false);

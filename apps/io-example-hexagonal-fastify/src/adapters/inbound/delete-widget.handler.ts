@@ -6,7 +6,6 @@ import {
   mountFastifyRoute,
   ProblemJson,
 } from "@pagopa/hexagonal-fastify";
-import { z } from "zod";
 
 import type { DeleteWidgetUseCase } from "../../application/use-cases/delete-widget.use-case.js";
 
@@ -24,7 +23,7 @@ export const deleteWidgetContract = defineRoute({
   operationId: "deleteWidget",
   path: "/api/v1/widgets/{id}",
   request: { path: WidgetIdPathSchema },
-  response: { 204: z.object({}), 400: ProblemJson, 500: ProblemJson },
+  response: { 204: {}, 400: ProblemJson, 500: ProblemJson },
   summary: "Delete a widget",
   tags: ["widgets"],
 });

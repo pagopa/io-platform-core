@@ -6,9 +6,11 @@ import type { ProblemDetails } from "../error-mapper/errorMapper.js";
 import type { AdapterOnlyStatus, SuccessStatusCode } from "./httpStatus.js";
 
 import {
+  isNoBodyStatus,
   isRedirectStatus,
   isSuccessStatus,
   REDIRECT_STATUS_CODES,
+  SUCCESS_NO_BODY_STATUS_CODES,
 } from "./httpStatus.js";
 
 /** HTTP methods supported by a route contract. */
@@ -29,13 +31,13 @@ export interface RedirectEntry {
 
 /**
  * A single entry in a {@link ResponseMap}: either a plain Zod schema (the
- * simple case), a richer object adding an optional description, or a redirect
- * entry (no body).
+ * simple case), a wrapper with optional metadata (schema required except for
+ * no-content statuses), or a redirect entry (no body).
  */
 export type ResponseEntry =
   | RedirectEntry
   | ZodType
-  | { description?: string; headers?: ParamObjectSchema; schema: ZodType };
+  | { description?: string; headers?: ParamObjectSchema; schema?: ZodType };
 
 /** Returns true when the entry is a 3xx redirect (no body). */
 export const isRedirectEntry = (entry: ResponseEntry): entry is RedirectEntry =>
@@ -67,7 +69,15 @@ export type ResponseMap = Record<number, ResponseEntry>;
  */
 export const getEntrySchema = (
   entry: Exclude<ResponseEntry, RedirectEntry>,
-): ZodType => (isZodTypeEntry(entry) ? entry : entry.schema);
+): ZodType => {
+  const schema = getOptionalEntrySchema(entry);
+  if (!schema) throw new Error("Response entry must declare a body schema.");
+  return schema;
+};
+
+export const getOptionalEntrySchema = (
+  entry: Exclude<ResponseEntry, RedirectEntry>,
+): undefined | ZodType => (isZodTypeEntry(entry) ? entry : entry.schema);
 
 /** Returns the optional description override for a response entry. */
 export const getEntryDescription = (
@@ -90,13 +100,18 @@ export const assertSupportedResponseHeaders = (response: ResponseMap): void => {
   }
 };
 
-/** Reject mismatches between redirect status codes and redirect entries. */
+/** Reject redirect category mismatches and missing required body schemas. */
 export const assertResponseCategories = (response: ResponseMap): void => {
   for (const [status, entry] of Object.entries(response)) {
-    if (isRedirectStatus(Number(status)) !== isRedirectEntry(entry)) {
+    const code = Number(status);
+    const redirect = isRedirectEntry(entry);
+    if (isRedirectStatus(code) !== redirect) {
       throw new Error(
         `Response ${status} must match its redirect status category.`,
       );
+    }
+    if (!redirect && !isNoBodyStatus(code) && !getOptionalEntrySchema(entry)) {
+      throw new Error(`Response ${status} must declare a body schema.`);
     }
   }
 };
@@ -158,7 +173,11 @@ export type EnsureResponseCategories<R extends ResponseMap> =
                 ? never
                 : S
               : Extract<R[S], RedirectEntry> extends never
-                ? never
+                ? NumericStatus<S> extends (typeof SUCCESS_NO_BODY_STATUS_CODES)[number]
+                  ? never
+                  : [R[S]] extends [ZodType | { schema: ZodType }]
+                    ? never
+                    : S
                 : S;
         }[StatusKeys<R>] extends never
       ? unknown

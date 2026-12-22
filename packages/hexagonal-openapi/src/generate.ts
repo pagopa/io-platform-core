@@ -111,6 +111,8 @@ const reserveComponentNames = (
       reserveInput(definition.schema);
   }
   for (const contract of routes) {
+    assertSupportedResponseHeaders(contract.response);
+    assertResponseCategories(contract.response);
     for (const schema of Object.values(contract.request))
       if (schema) reserveInput(schema);
     for (const [key, entry] of Object.entries(contract.response)) {
@@ -160,8 +162,6 @@ export const buildOpenApiDocument = (
   // shared `ProblemDetails` — are auto-registered as reusable components and
   // referenced via `$ref`, so no explicit per-schema registration is needed.
   for (const contract of options.routes) {
-    assertSupportedResponseHeaders(contract.response);
-    assertResponseCategories(contract.response);
     registry.registerPath(toRouteConfig(contract, registry, names));
   }
 
