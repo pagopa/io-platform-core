@@ -11,6 +11,12 @@ export {
   type FiscalCodeSchemaType,
 } from "./fiscalCode.value-object.js";
 export {
+  type LegacyCIDR,
+  LegacyCIDRBrand,
+  LegacyCIDRSchema,
+  type LegacyCIDRSchemaType,
+} from "./legacyCIDR.value-object.js";
+export {
   type NonEmptyString,
   NonEmptyStringBrand,
   NonEmptyStringSchema,
