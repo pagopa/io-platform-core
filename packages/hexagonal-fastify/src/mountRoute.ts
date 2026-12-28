@@ -234,21 +234,13 @@ const normalizeHeaders = (entry: ResolvedSuccessEntry, raw: unknown) => {
   return { hasLocation, implicitLocation, inputs };
 };
 
-/** Issues reported for one invalid response, to bound the log item size. */
-const MAX_LOGGED_ISSUES = 10;
-
 /**
- * Describes why a response does not match its contract. Issue messages are
- * left out because custom ones can embed the rejected value.
+ * Describes why a response does not match its contract. Issue messages and
+ * paths are left out because they can hold response data, e.g. record keys.
  */
 const describeIssues = (reason: string, { issues }: ZodError) => ({
   issueCount: issues.length,
-  issues: issues
-    .slice(0, MAX_LOGGED_ISSUES)
-    .map(
-      ({ code, path }) => `[${path.map(String).join(".") || "root"}]: ${code}`,
-    )
-    .join(", "),
+  issues: [...new Set(issues.map(({ code }) => code))].join(", "),
   reason,
 });
 

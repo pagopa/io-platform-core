@@ -145,6 +145,7 @@ describe("mountFastifyRoute stage logging", () => {
       options: { authenticated: false },
       request: validRequest,
       status: 401,
+      summary: {},
     },
     {
       context: { stage: "request-validation" },
@@ -153,10 +154,19 @@ describe("mountFastifyRoute stage logging", () => {
       options: {},
       request: { payload: {} },
       status: 400,
+      summary: { issueCount: 1, issues: "body: invalid_type" },
     },
   ] as const)(
     "logs a $status from $context.stage once at $level",
-    async ({ context, errorKind, level, options, request, status }) => {
+    async ({
+      context,
+      errorKind,
+      level,
+      options,
+      request,
+      status,
+      summary,
+    }) => {
       const { response, trackException, withContext, ...levels } =
         await sendLogged(options, request);
 
@@ -164,11 +174,64 @@ describe("mountFastifyRoute stage logging", () => {
       expect(withContext).toHaveBeenCalledExactlyOnceWith(context);
       expect(levels[level]).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining(errorKind),
-        { errorKind },
+        { errorKind, ...summary },
       );
       expect(trackException).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("mountFastifyRoute logging of dynamic keys", () => {
+  const counters = z.record(z.string(), z.number());
+
+  it.each([
+    {
+      body: { [SECRET]: "x" },
+      label: "a request record",
+      request: counters,
+      response: counters,
+    },
+    {
+      body: { [SECRET]: 1 },
+      label: "a request strict object",
+      request: z.strictObject({}),
+      response: counters,
+    },
+    {
+      body: { [SECRET]: "x" },
+      label: "a response record",
+      request: z.unknown(),
+      response: counters,
+    },
+  ])("does not log the keys of $label", async ({ body, request, response }) => {
+    const spies = makeSpyLogger();
+    const app = Fastify();
+    mountFastifyRoute(app, {
+      contract: defineRoute({
+        method: "post",
+        path: "/counters",
+        request: { body: request as z.ZodType },
+        response: { 200: response, 400: ProblemJson },
+      }),
+      inputMapper: () => ({}),
+      logger: spies.logger,
+      useCase: async () => ok(body as unknown as Record<string, number>),
+    });
+
+    await app.inject({ method: "POST", payload: body, url: "/counters" });
+    await app.close();
+
+    const logged = [
+      ...spies.withContext.mock.calls,
+      ...spies.warn.mock.calls,
+      ...spies.trackException.mock.calls.map(([{ error, properties }]) => [
+        error.message,
+        properties,
+      ]),
+    ];
+    expect(logged).toHaveLength(2);
+    expect(JSON.stringify(logged)).not.toContain(SECRET);
+  });
 });
 
 describe("mountFastifyRoute output-mapper logging", () => {
@@ -200,7 +263,7 @@ describe("mountFastifyRoute output-mapper logging", () => {
     {
       details: {
         issueCount: 1,
-        issues: "[id]: too_big",
+        issues: "too_big",
         reason: "body-schema-mismatch",
       },
       output: { ...validResponse, body: { id: SECRET } },
@@ -208,7 +271,7 @@ describe("mountFastifyRoute output-mapper logging", () => {
     {
       details: {
         issueCount: 1,
-        issues: "[x-count]: invalid_type",
+        issues: "invalid_type",
         reason: "headers-schema-mismatch",
       },
       output: { ...validResponse, headers: { "x-count": SECRET } },
@@ -325,7 +388,39 @@ describe("mountFastifyRoute http-adapter logging", () => {
     });
   });
 
-  it("does not report the contract fallback of an error that is already a 500", async () => {
+  it("tracks a declared 500 schema that rejects the mapped error", async () => {
+    const { logger, trackException, withContext } = makeSpyLogger();
+    const app = Fastify();
+    mountFastifyRoute(app, {
+      contract: defineRoute({
+        method: "get",
+        path: "/strict-500",
+        request: {},
+        response: { 200: z.object({}), 500: ProblemJson.refine(() => false) },
+      }),
+      inputMapper: () => ({}),
+      logger,
+      useCase: async () => err(new GenericError("db down")),
+    });
+
+    const response = await app.inject({ method: "GET", url: "/strict-500" });
+    await app.close();
+
+    expect(response.statusCode).toBe(500);
+    expect(withContext.mock.calls).toEqual([
+      [{ stage: "use-case" }],
+      [
+        {
+          originalErrorKind: "GenericError",
+          reason: "error-contract-mismatch",
+          stage: "http-adapter",
+        },
+      ],
+    ]);
+    expect(trackException).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not report the contract fallback of an undeclared 500", async () => {
     const { logger, trackException, withContext } = makeSpyLogger();
     const app = Fastify();
     mountFastifyRoute(app, {

@@ -40,9 +40,10 @@ export const sendErrorResponse = (
  * writing it to Fastify. A contract mismatch falls back to a raw 500 response
  * so a malformed declared error schema cannot trigger recursive error handling.
  *
- * With a `logger`, a mismatch that changes the response status is tracked with
- * `stage: "http-adapter"`. When the original error already maps to `500` the
- * fallback has the same status, so the mismatch is not logged.
+ * With a `logger`, the mismatch is tracked with `stage: "http-adapter"`. An
+ * error that maps to a `500` missing from the contract is not a mismatch worth
+ * reporting: the fallback has the same status, and routes are not required to
+ * declare it.
  */
 export const sendContractErrorResponse = async (
   reply: FastifyReply,
@@ -58,7 +59,8 @@ export const sendContractErrorResponse = async (
   );
 
   if (result.isErr()) {
-    if (logger && mapErrorToHttpResponse(config)(error).status !== 500) {
+    const { status } = mapErrorToHttpResponse(config)(error);
+    if (logger && (status !== 500 || responseMap[status] !== undefined)) {
       logDomainError(
         logger.with({
           originalErrorKind: error.kind,

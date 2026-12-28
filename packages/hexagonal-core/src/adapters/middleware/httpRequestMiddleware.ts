@@ -106,8 +106,9 @@ export const executeHttpMiddlewareSequence = async <
         const duplicateKey = Object.keys(added.value).find((key) =>
           Object.hasOwn(context, key),
         );
+        // Copied here so that a throwing getter is logged with its middleware.
         return duplicateKey === undefined
-          ? added
+          ? ok({ ...added.value })
           : err(
               new GenericError(
                 `Duplicate middleware context key: ${duplicateKey}`,

@@ -5,6 +5,7 @@ import { err, ok } from "neverthrow";
 import type { InputValidator } from "../../domain/ports/inbound/index.js";
 
 import { ValidationError } from "../../domain/errors/index.js";
+import { attachValidationIssueSummary } from "./validationIssueSummary.js";
 
 /**
  * Canonical decomposition of an HTTP request into the parts a request schema may
@@ -72,13 +73,19 @@ export const createHttpRequestPayloadValidator =
 
 /**
  * Wraps an array of Standard Schema issues into a single {@link ValidationError}.
+ * Its message is meant for the caller and can quote request data, so
+ * `logDomainError` logs a summary of the issues instead.
  *
  * @param input The issues reported by the schema validation.
  * @returns A ValidationError whose message lists every issue.
  */
 export const validationErrorFromStandardIssues = (
   input: readonly StandardSchemaV1.Issue[],
-): ValidationError => new ValidationError(formatStandardIssues(input));
+): ValidationError =>
+  attachValidationIssueSummary(
+    new ValidationError(formatStandardIssues(input)),
+    input,
+  );
 
 /**
  * Formats Standard Schema issues into a single human-readable string such as

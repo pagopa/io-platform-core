@@ -230,4 +230,24 @@ describe("executeHttpMiddlewareSequence logging", () => {
       properties: { errorKind: "GenericError" },
     });
   });
+
+  it("tracks a context getter that throws, naming its middleware", async () => {
+    const { logger, trackException, withContext } = makeSpyLogger();
+    const brokenContext = async () =>
+      ok({
+        get actorId(): string {
+          throw thrown;
+        },
+      });
+
+    await expect(
+      executeHttpMiddlewareSequence({}, [brokenContext] as const, logger),
+    ).rejects.toBe(thrown);
+
+    expect(withContext).toHaveBeenCalledExactlyOnceWith({
+      middleware: "brokenContext",
+      stage: "middleware",
+    });
+    expect(trackException).toHaveBeenCalledExactlyOnceWith({ error: thrown });
+  });
 });

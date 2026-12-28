@@ -17,6 +17,7 @@ import {
   ValidationError,
 } from "../../../domain/errors/index.js";
 import { errorMetadata } from "../../error-mapper/errorHttpMetadata.js";
+import { validationErrorFromStandardIssues } from "../../validator/index.js";
 import { logDomainError } from "../logDomainError.js";
 import { noopLogger } from "../noopLogger.js";
 
@@ -115,4 +116,25 @@ describe("logDomainError", () => {
       expect(logger.trackException).not.toHaveBeenCalled();
     },
   );
+
+  it("logs a summary of schema issues instead of the message", () => {
+    const logger = makeLogger();
+    const error = validationErrorFromStandardIssues([
+      { message: "bad secret-1", path: ["body", "secret-1"] },
+      { message: "bad secret-2", path: [{ key: "body" }, "secret-2"] },
+      { message: "bad secret-3", path: ["secret-3"] },
+    ]);
+
+    logDomainError(logger, error);
+
+    expect(error.message).toContain("secret-1");
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      "ValidationError: schema validation failed",
+      {
+        errorKind: "ValidationError",
+        issueCount: 3,
+        issues: "body: invalid, root: invalid",
+      },
+    );
+  });
 });

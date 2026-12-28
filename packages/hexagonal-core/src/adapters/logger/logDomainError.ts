@@ -5,6 +5,7 @@ import {
   type ErrorKind,
   errorMetadata,
 } from "../error-mapper/errorHttpMetadata.js";
+import { getValidationIssueSummary } from "../validator/validationIssueSummary.js";
 
 /** Status assumed for a `kind` the error mapper does not know (as it does). */
 const UNKNOWN_KIND_STATUS = 500;
@@ -26,6 +27,10 @@ const statusOf = (kind: string): number =>
  *    `NotFoundError`) are logged as warnings, or at `clientErrorLevel`, and
  *    follow the trace sampling.
  *
+ * The message of an error built from schema issues can quote request data, so
+ * it is replaced by the number of issues, their codes and the request parts
+ * they belong to. Any other message is logged as is.
+ *
  * Both items carry the `errorKind` property; bind any other context to the
  * logger with `logger.with(...)`.
  *
@@ -45,5 +50,9 @@ export const logDomainError = (
     return;
   }
 
-  logger[clientErrorLevel](`${error.kind}: ${error.message}`, itemProperties);
+  const issueSummary = getValidationIssueSummary(error);
+  logger[clientErrorLevel](
+    `${error.kind}: ${issueSummary ? "schema validation failed" : error.message}`,
+    { ...itemProperties, ...issueSummary },
+  );
 };
