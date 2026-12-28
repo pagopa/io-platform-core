@@ -1,3 +1,7 @@
+import type {
+  Logger,
+  LogProperties,
+} from "@pagopa/hexagonal-core/domain/ports";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 
 import { noopLogger } from "@pagopa/hexagonal-core/adapters/logger";
@@ -57,7 +61,7 @@ describe("createApp telemetry", () => {
 
       expect(response.statusCode).toBe(202);
       expect(telemetryTestId).toBeTruthy();
-      expect(withContext).toHaveBeenCalledExactlyOnceWith({ telemetryTestId });
+      expect(withContext).toHaveBeenLastCalledWith({ telemetryTestId });
       expect(child.debug).toHaveBeenCalledExactlyOnceWith(
         "Telemetry test: debug",
       );
@@ -79,6 +83,37 @@ describe("createApp telemetry", () => {
       expect(child.trackException).toHaveBeenCalledExactlyOnceWith({
         error: new Error("Telemetry test: exception"),
       });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("logs a rejected request with its component and stage", async () => {
+    const debug = vi.fn<Logger["debug"]>();
+    const makeLogger = (context: LogProperties): Logger => ({
+      ...noopLogger,
+      debug: (message, properties) =>
+        debug(message, { ...context, ...properties }),
+      with: (added) => makeLogger({ ...context, ...added }),
+    });
+    const { server } = createApp(makeLogger({}));
+
+    try {
+      const response = await server.inject({
+        method: "GET",
+        url: `/api/v1/widgets/${ID}/access`,
+      });
+
+      expectProblemJson(response, 401);
+      expect(debug).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("AuthenticationError"),
+        {
+          component: "getWidgetAccess",
+          errorKind: "AuthenticationError",
+          middleware: "authenticateRequest",
+          stage: "middleware",
+        },
+      );
     } finally {
       await server.close();
     }

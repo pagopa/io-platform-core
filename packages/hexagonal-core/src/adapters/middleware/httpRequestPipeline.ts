@@ -7,6 +7,7 @@ import type {
   InputValidator,
   UseCase,
 } from "../../domain/ports/inbound/index.js";
+import type { Logger } from "../../domain/ports/outbound/index.js";
 import type { HttpRequestPayload } from "../validator/httpInputStandardSchemaValidator.js";
 import type {
   EmptyHttpMiddlewareContext,
@@ -16,6 +17,7 @@ import type {
   HttpMiddlewareSequence,
 } from "./httpRequestMiddleware.js";
 
+import { runLoggedStage } from "../logger/runLoggedStage.js";
 import { executeHttpMiddlewareSequence } from "./httpRequestMiddleware.js";
 
 /** Maps validated request data and middleware context to a use-case input. */
@@ -30,6 +32,10 @@ export type ContextualInputMapper<
  *
  * The middleware sequence runs before validation. The input mapper runs only
  * after validation succeeds and receives the final accumulated context.
+ *
+ * With a `logger`, the failure that ends the request is logged once, on a child
+ * logger whose `stage` is `middleware`, `request-validation`, `input-mapper` or
+ * `use-case`. Results and thrown values are propagated unchanged.
  */
 export async function executeHttpRequestPipeline<
   ValidatedInput,
@@ -45,6 +51,8 @@ export async function executeHttpRequestPipeline<
     UseCaseInput
   >,
   useCase: UseCase<UseCaseInput, Output, UseCaseError>,
+  middlewares?: undefined,
+  logger?: Logger,
 ): Promise<Result<Output, UseCaseError | ValidationError>>;
 export async function executeHttpRequestPipeline<
   ValidatedInput,
@@ -62,6 +70,7 @@ export async function executeHttpRequestPipeline<
   >,
   useCase: UseCase<UseCaseInput, Output, UseCaseError>,
   middlewares: Middlewares & NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>,
+  logger?: Logger,
 ): Promise<
   Result<
     Output,
@@ -86,6 +95,7 @@ export async function executeHttpRequestPipeline<
   useCase: UseCase<UseCaseInput, Output, UseCaseError>,
   middlewares?: Middlewares &
     NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>,
+  logger?: Logger,
 ): Promise<
   Result<
     Output,
@@ -93,17 +103,36 @@ export async function executeHttpRequestPipeline<
   >
 > {
   const contextResult = middlewares
-    ? await executeHttpMiddlewareSequence<Middlewares>(payload, middlewares)
+    ? await executeHttpMiddlewareSequence<Middlewares>(
+        payload,
+        middlewares,
+        logger,
+      )
     : ok({} as EmptyHttpMiddlewareContext);
 
   if (contextResult.isErr()) {
     return err(contextResult.error);
   }
 
-  const validationResult = await validator(payload);
+  const validationResult = await runLoggedStage(
+    logger,
+    { stage: "request-validation" },
+    () => validator(payload),
+  );
   if (validationResult.isErr()) {
     return err(validationResult.error);
   }
 
-  return useCase(inputMapper(validationResult.value, contextResult.value));
+  const inputResult = await runLoggedStage<UseCaseInput, never>(
+    logger,
+    { stage: "input-mapper" },
+    () => ok(inputMapper(validationResult.value, contextResult.value)),
+  );
+  if (inputResult.isErr()) {
+    return err(inputResult.error);
+  }
+
+  return runLoggedStage(logger, { stage: "use-case" }, () =>
+    useCase(inputResult.value),
+  );
 }

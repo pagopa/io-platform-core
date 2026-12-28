@@ -1,3 +1,4 @@
+import type { Logger } from "@pagopa/hexagonal-core/domain/ports";
 import type { FastifyInstance } from "fastify";
 
 import { defineRoute } from "@pagopa/hexagonal-core/adapters";
@@ -32,12 +33,14 @@ export const mountGetWidgetSummaryHandler = (
   server: FastifyInstance,
   useCase: GetWidgetSummaryUseCase,
   config?: ErrorResponderConfig,
+  logger?: Logger,
 ): void => {
   mountFastifyRoute(
     server,
     {
       contract: getWidgetSummaryContract,
       inputMapper: (req) => ({ id: req.path.id }),
+      logger: logger?.with({ component: "getWidgetSummary" }),
       outputMapper: (output) => ({
         body: {
           createdAt: new Date(output.createdAtEpochMs).toISOString(),

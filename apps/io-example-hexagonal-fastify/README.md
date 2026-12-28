@@ -38,7 +38,11 @@ Application Insights. Without a connection string, the example explicitly
 uses `noopLogger`; it still serves requests but does not emit telemetry.
 
 The entry point uses `makeDefaultApplicationInsightsLogger` for startup and
-lifecycle errors. HTTP request telemetry is handled by instrumentation, without
+lifecycle errors, and passes the same logger to `createApp`. Each handler binds
+its operation ID as `component` and hands the logger to `mountFastifyRoute`,
+which logs the failures of every request stage (see
+[Error logging](../../packages/hexagonal-fastify/README.md#error-logging)).
+HTTP request telemetry is handled by instrumentation, without
 a separate request completion log. On `SIGINT` or `SIGTERM`, the server closes
 before the logger is flushed.
 

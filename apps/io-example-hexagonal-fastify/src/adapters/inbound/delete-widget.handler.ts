@@ -1,3 +1,4 @@
+import type { Logger } from "@pagopa/hexagonal-core/domain/ports";
 import type { FastifyInstance } from "fastify";
 
 import { defineRoute } from "@pagopa/hexagonal-core/adapters";
@@ -38,12 +39,14 @@ export const mountDeleteWidgetHandler = (
   server: FastifyInstance,
   useCase: DeleteWidgetUseCase,
   config?: ErrorResponderConfig,
+  logger?: Logger,
 ): void => {
   mountFastifyRoute(
     server,
     {
       contract: deleteWidgetContract,
       inputMapper: (req) => ({ id: req.path.id }),
+      logger: logger?.with({ component: "deleteWidget" }),
       useCase,
     },
     config,

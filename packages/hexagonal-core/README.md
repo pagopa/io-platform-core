@@ -231,6 +231,7 @@ shows both instrumentations wired together.
 import { makeDefaultApplicationInsightsLogger } from "@pagopa/hexagonal-core/adapters/logger/application-insights-otel";
 
 const logger = makeDefaultApplicationInsightsLogger({
+  minLevel: "debug", // defaults to "info", which discards debug traces
   serviceName: "io-user-profile",
 });
 
@@ -264,6 +265,10 @@ parent properties with the same key, and properties passed to an individual
 call take precedence over both. A child logger's `flush()` flushes the same
 provider as the parent's, not just that child's records.
 
+- `minLevel` is the least severe level exported and defaults to `info`. It
+  applies to `debug`, `info`, `warn` and `error`, also on child loggers; events
+  and exceptions are always exported. `makeApplicationInsightsLogger` accepts
+  the same option. Custom `Logger` implementations must filter on their own.
 - Severities are converted to the OpenTelemetry scale (`debug` → `DEBUG`,
   `info` → `INFO`, `warn` → `WARN`, `error` → `ERROR`).
 - Exceptions carry `exception.type`, `exception.message` and
@@ -386,8 +391,9 @@ const useCase = makeCreateUserProfileUseCase({ logger: noopLogger });
 To log a domain error returned by a `Result`, use `logDomainError`. Errors
 mapped to a `5xx` status (including unknown kinds) are tracked as exceptions,
 which trace-based log sampling never drops; the others are logged as warnings
-and follow the trace sampling. Both carry the `errorKind` property; bind any
-other context to the logger with `logger.with(...)`:
+and follow the trace sampling. An optional third argument changes the level of
+the latter. Both carry the `errorKind` property; bind any other context to the
+logger with `logger.with(...)`:
 
 ```ts
 import { logDomainError } from "@pagopa/hexagonal-core/adapters/logger";
@@ -398,8 +404,18 @@ if (result.isErr()) {
 }
 ```
 
-Routes mounted with `mountFastifyRoute` (`@pagopa/hexagonal-fastify`) already
-log their use-case errors this way when given a `logger`.
+To log a value caught by a `catch` clause, use `logThrownValue`. It tracks native
+errors with their original stack and wraps any other value as the `cause` of a
+new error.
+
+`executeHttpMiddlewareSequence` and `executeHttpRequestPipeline` accept an
+optional `logger` as last argument. When given, they log the failure that ends
+the request on a child logger whose `stage` is `middleware`,
+`request-validation`, `input-mapper` or `use-case`, then propagate it unchanged.
+`401`, `403` and `429` errors returned by a middleware are logged at `debug`,
+because their volume depends on the callers.
+Routes mounted with `mountFastifyRoute` (`@pagopa/hexagonal-fastify`) use the
+same mechanism and also log output mapping and adapter failures.
 
 ## Middleware and cross-cutting concerns
 

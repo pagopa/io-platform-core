@@ -43,24 +43,28 @@ const errorResponderConfig: ErrorResponderConfig = {
  * The adapter is registry-free: route contracts are mounted on Fastify only, and
  * no OpenAPI registry is created or returned by this factory.
  *
+ * @param logger Receives the failures of every mounted route and the items
+ *   emitted by the telemetry test endpoint. Defaults to `noopLogger`.
  * @returns The configured Fastify server instance.
  */
 export const createApp = (
-  telemetryTestLogger: Logger = noopLogger,
+  logger: Logger = noopLogger,
 ): { server: FastifyInstance } => {
   const server = fastify();
 
   server.post("/_test/telemetry", async (_request, reply) => {
     const telemetryTestId = randomUUID();
-    const logger = telemetryTestLogger.with({ telemetryTestId });
+    const testLogger = logger.with({ telemetryTestId });
 
-    logger.debug("Telemetry test: debug");
-    logger.info("Telemetry test: info");
-    logger.warn("Telemetry test: warn");
-    logger.error("Telemetry test: error");
-    logger.trackEvent({ name: "TelemetryTestEvent" });
-    logger.trackUnsampledEvent({ name: "TelemetryTestUnsampledEvent" });
-    logger.trackException({ error: new Error("Telemetry test: exception") });
+    testLogger.debug("Telemetry test: debug");
+    testLogger.info("Telemetry test: info");
+    testLogger.warn("Telemetry test: warn");
+    testLogger.error("Telemetry test: error");
+    testLogger.trackEvent({ name: "TelemetryTestEvent" });
+    testLogger.trackUnsampledEvent({ name: "TelemetryTestUnsampledEvent" });
+    testLogger.trackException({
+      error: new Error("Telemetry test: exception"),
+    });
 
     return reply.code(202).send({ telemetryTestId });
   });
@@ -69,63 +73,80 @@ export const createApp = (
     server,
     makeListWidgetsUseCase(),
     errorResponderConfig,
+    logger,
   );
-  mountGetWidgetHandler(server, makeGetWidgetUseCase(), errorResponderConfig);
+  mountGetWidgetHandler(
+    server,
+    makeGetWidgetUseCase(),
+    errorResponderConfig,
+    logger,
+  );
   mountCreateWidgetHandler(
     server,
     makeCreateWidgetUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountReplaceWidgetHandler(
     server,
     makeReplaceWidgetUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountPatchWidgetHandler(
     server,
     makePatchWidgetUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountDeleteWidgetHandler(
     server,
     makeDeleteWidgetUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountGetWidgetAuditHandler(
     server,
     makeGetWidgetAuditUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountGetWidgetSummaryHandler(
     server,
     makeGetWidgetSummaryUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountAuthenticatedWidgetSummaryHandler(
     server,
     makeGetWidgetSummaryUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountGetWidgetAccessHandler(
     server,
     makeGetWidgetAccessUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountRefreshWidgetHandler(
     server,
     makeRefreshWidgetUseCase(),
     errorResponderConfig,
+    logger,
   );
   mountArchiveWidgetHandler(
     server,
     makeArchiveWidgetUseCase(),
     errorResponderConfig,
+    logger,
   );
 
   mountValidateFiscalCodeHandler(
     server,
     makeValidateFiscalCodeUseCase(),
     errorResponderConfig,
+    logger,
   );
 
   return { server };

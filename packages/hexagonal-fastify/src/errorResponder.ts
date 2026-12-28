@@ -1,4 +1,5 @@
 import type { BaseError } from "@pagopa/hexagonal-core/domain/errors";
+import type { Logger } from "@pagopa/hexagonal-core/domain/ports";
 import type { FastifyReply } from "fastify";
 
 import {
@@ -6,6 +7,7 @@ import {
   mapErrorToHttpResponseAgainstContract,
   type ResponseMap,
 } from "@pagopa/hexagonal-core/adapters";
+import { logDomainError } from "@pagopa/hexagonal-core/adapters/logger";
 
 /** Optional configuration forwarded to the core error mapper. */
 export type ErrorResponderConfig = Parameters<typeof mapErrorToHttpResponse>[0];
@@ -37,12 +39,17 @@ export const sendErrorResponse = (
  * Maps and validates an error against a mounted route's response map before
  * writing it to Fastify. A contract mismatch falls back to a raw 500 response
  * so a malformed declared error schema cannot trigger recursive error handling.
+ *
+ * With a `logger`, a mismatch that changes the response status is tracked with
+ * `stage: "http-adapter"`. When the original error already maps to `500` the
+ * fallback has the same status, so the mismatch is not logged.
  */
 export const sendContractErrorResponse = async (
   reply: FastifyReply,
   error: BaseError,
   responseMap: ResponseMap,
   config?: ErrorResponderConfig,
+  logger?: Logger,
 ): Promise<FastifyReply> => {
   const result = await mapErrorToHttpResponseAgainstContract(
     error,
@@ -51,6 +58,16 @@ export const sendContractErrorResponse = async (
   );
 
   if (result.isErr()) {
+    if (logger && mapErrorToHttpResponse(config)(error).status !== 500) {
+      logDomainError(
+        logger.with({
+          originalErrorKind: error.kind,
+          reason: "error-contract-mismatch",
+          stage: "http-adapter",
+        }),
+        result.error,
+      );
+    }
     return sendErrorResponse(reply, result.error, config);
   }
 

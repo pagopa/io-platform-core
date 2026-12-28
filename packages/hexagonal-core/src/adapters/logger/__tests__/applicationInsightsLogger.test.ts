@@ -50,6 +50,37 @@ describe("makeApplicationInsightsLogger", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { expected: ["info", "warn", "error"], minLevel: undefined },
+    { expected: ["debug", "info", "warn", "error"], minLevel: "debug" },
+    { expected: ["error"], minLevel: "error" },
+  ] as const)(
+    "sends only $expected with minLevel $minLevel, also from child loggers",
+    ({ expected, minLevel }) => {
+      const root = makeApplicationInsightsLogger({ client, minLevel });
+
+      for (const logger of [root, root.with({ stage: "s" })]) {
+        vi.mocked(client.trackTrace).mockClear();
+        for (const level of ["debug", "info", "warn", "error"] as const) {
+          logger[level](level);
+        }
+        expect(
+          vi.mocked(client.trackTrace).mock.calls.map(([item]) => item.message),
+        ).toEqual(expected);
+      }
+    },
+  );
+
+  it("sends events and exceptions whatever the minLevel", () => {
+    const logger = makeApplicationInsightsLogger({ client, minLevel: "error" });
+
+    logger.trackEvent({ name: "UserCreated" });
+    logger.trackException({ error: new Error("boom") });
+
+    expect(client.trackEvent).toHaveBeenCalledTimes(1);
+    expect(client.trackException).toHaveBeenCalledTimes(1);
+  });
+
   it("maps info() to trackTrace with Information severity + merged props", () => {
     const logger = makeApplicationInsightsLogger({
       baseProperties: { service: "svc" },
@@ -70,7 +101,7 @@ describe("makeApplicationInsightsLogger", () => {
     ["warn", AppInsightsSeverity.Warning],
     ["error", AppInsightsSeverity.Error],
   ] as const)("maps %s() to severity %s", (method, severity) => {
-    const logger = makeApplicationInsightsLogger({ client });
+    const logger = makeApplicationInsightsLogger({ client, minLevel: "debug" });
 
     logger[method]("m");
 
