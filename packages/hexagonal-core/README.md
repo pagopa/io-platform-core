@@ -395,7 +395,7 @@ and follow the trace sampling. An optional third argument changes the level of
 the latter. Both carry the `errorKind` property; bind any other context to the
 logger with `logger.with(...)`. The message of a `ValidationError` built from
 schema issues can quote request data, so it is replaced by a summary of the
-issues; any other message is logged as is:
+issues, with codes not defined by Zod reported as `invalid`; any other message is logged as is:
 
 ```ts
 import { logDomainError } from "@pagopa/hexagonal-core/adapters/logger";

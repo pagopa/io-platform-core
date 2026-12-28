@@ -5,3 +5,4 @@ export {
   type HttpRequestPayload,
   validationErrorFromStandardIssues,
 } from "./httpInputStandardSchemaValidator.js";
+export { toLoggableIssueCode } from "./validationIssueSummary.js";

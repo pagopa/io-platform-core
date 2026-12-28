@@ -37,6 +37,7 @@ import {
   isNoBodyStatus,
   isRedirectEntry,
   isSuccessStatus,
+  toLoggableIssueCode,
 } from "@pagopa/hexagonal-core/adapters";
 import {
   logDomainError,
@@ -240,7 +241,7 @@ const normalizeHeaders = (entry: ResolvedSuccessEntry, raw: unknown) => {
  */
 const describeIssues = (reason: string, { issues }: ZodError) => ({
   issueCount: issues.length,
-  issues: [...new Set(issues.map(({ code }) => code))].join(", "),
+  issues: [...new Set(issues.map(toLoggableIssueCode))].join(", "),
   reason,
 });
 
@@ -558,7 +559,7 @@ export function mountFastifyRoute<
 
   server.route({
     errorHandler: (error, _request, reply) => {
-      if (logger) logAdapterError(logger, error);
+      if (logger) logAdapterError(logger, error, reply.statusCode);
       if (committedReplies.delete(reply))
         clearSuccessHeaders(reply, successEntries);
       if (!("serialization" in error)) return reply.send(error);

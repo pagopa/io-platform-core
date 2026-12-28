@@ -2,16 +2,21 @@ import type { Logger } from "@pagopa/hexagonal-core/domain/ports";
 
 import { logThrownValue } from "@pagopa/hexagonal-core/adapters/logger";
 
-/** Reads the 4xx status Fastify would answer with, if the error has one. */
-const clientStatusOf = (error: object): number | undefined => {
+/**
+ * Computes the status Fastify answers with: the one carried by the error, then
+ * the one already set on the reply, `500` when neither is an error status.
+ */
+const effectiveStatusOf = (error: object, replyStatus: number): number => {
   const { status, statusCode } = error as {
     status?: unknown;
     statusCode?: unknown;
   };
-  const candidate = statusCode || status;
-  return typeof candidate === "number" && candidate >= 400 && candidate < 500
-    ? candidate
-    : undefined;
+  return (
+    [statusCode, status, replyStatus].find(
+      (candidate): candidate is number =>
+        typeof candidate === "number" && candidate >= 400,
+    ) ?? 500
+  );
 };
 
 /**
@@ -19,17 +24,26 @@ const clientStatusOf = (error: object): number | undefined => {
  * rejected before the handler (malformed body, unsupported media type, hooks),
  * response serialization failures and errors that escaped the handler.
  *
- * Errors carrying a 4xx status are warnings, all the others are tracked as
+ * Errors answered with a 4xx status are warnings, all the others are tracked as
  * exceptions. The message of a 4xx error is omitted because JSON parsers can
  * quote the request body in it.
+ *
+ * @param logger Logger to write to.
+ * @param error The error received by the handler.
+ * @param replyStatus Status set on the reply before the error was raised.
  */
-export const logAdapterError = (logger: Logger, error: unknown): void => {
+export const logAdapterError = (
+  logger: Logger,
+  error: unknown,
+  replyStatus: number,
+): void => {
   const stageLogger = logger.with({ stage: "http-adapter" });
-  const isObject = typeof error === "object" && error !== null;
   const statusCode =
-    isObject && !("serialization" in error) ? clientStatusOf(error) : undefined;
+    typeof error === "object" && error !== null && !("serialization" in error)
+      ? effectiveStatusOf(error, replyStatus)
+      : 500;
 
-  if (!isObject || statusCode === undefined) {
+  if (statusCode >= 500) {
     logThrownValue(stageLogger, error);
     return;
   }

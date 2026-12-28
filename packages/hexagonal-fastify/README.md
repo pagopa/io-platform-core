@@ -314,7 +314,8 @@ The adapter never logs request payloads, headers or response values. Schema
 violations are summarized with `issueCount` and `issues`: the issue codes,
 preceded by the request part for request validation (e.g. `body: invalid_type`).
 Field names are left out because records and strict objects can expose keys
-sent by the caller; the `400` response still reports them in full. Requests
+sent by the caller; the `400` response still reports them in full. Codes not
+defined by Zod are reported as `invalid`. Requests
 rejected by Fastify with a `4xx` status report only the error code and status.
 
 The messages of any other returned or thrown error are logged as they are: do

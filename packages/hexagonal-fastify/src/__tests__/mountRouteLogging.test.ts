@@ -13,7 +13,10 @@ import {
   ConflictError,
   GenericError,
 } from "@pagopa/hexagonal-core/domain/errors";
-import Fastify, { type InjectOptions } from "fastify";
+import Fastify, {
+  type InjectOptions,
+  type onRequestAsyncHookHandler,
+} from "fastify";
 import { err, ok, type Result } from "neverthrow";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -58,7 +61,7 @@ const contract = defineRoute({
 
 interface RouteOptions {
   authenticated?: boolean;
-  onRequest?: () => Promise<void>;
+  onRequest?: onRequestAsyncHookHandler;
   /** Returned as is, to let tests bypass the compile-time response checks. */
   outputMapper?: () => unknown;
   serializerFailure?: Error;
@@ -181,8 +184,15 @@ describe("mountFastifyRoute stage logging", () => {
   );
 });
 
-describe("mountFastifyRoute logging of dynamic keys", () => {
+describe("mountFastifyRoute logging of schema issues", () => {
   const counters = z.record(z.string(), z.number());
+  const customCode = z.unknown().superRefine((_value, context) => {
+    context.issues.push({
+      code: SECRET as "custom",
+      input: undefined,
+      message: "rejected",
+    });
+  });
 
   it.each([
     {
@@ -203,7 +213,19 @@ describe("mountFastifyRoute logging of dynamic keys", () => {
       request: z.unknown(),
       response: counters,
     },
-  ])("does not log the keys of $label", async ({ body, request, response }) => {
+    {
+      body: {},
+      label: "a request custom issue code",
+      request: customCode,
+      response: counters,
+    },
+    {
+      body: {},
+      label: "a response custom issue code",
+      request: z.unknown(),
+      response: customCode as unknown as typeof counters,
+    },
+  ])("does not log data from $label", async ({ body, request, response }) => {
     const spies = makeSpyLogger();
     const app = Fastify();
     mountFastifyRoute(app, {
@@ -334,6 +356,20 @@ describe("mountFastifyRoute http-adapter logging", () => {
       expect(trackException).not.toHaveBeenCalled();
     },
   );
+
+  it("logs a hook rejection using the status set on the reply", async () => {
+    const { response, trackException, warn } = await sendLogged({
+      onRequest: async (_request, reply) =>
+        reply.code(401).send(new Error(`denied for ${SECRET}`)),
+    });
+
+    expect(response.statusCode).toBe(401);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "Request rejected by Fastify: Error",
+      { errorCode: "Error", statusCode: 401 },
+    );
+    expect(trackException).not.toHaveBeenCalled();
+  });
 
   it("tracks an exception thrown by a Fastify hook", async () => {
     const thrown = new Error("hook exploded");

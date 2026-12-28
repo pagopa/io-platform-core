@@ -117,6 +117,26 @@ describe("logDomainError", () => {
     },
   );
 
+  it("replaces issue codes not defined by Zod", () => {
+    const logger = makeLogger();
+    const issues = ["too_big", "secret", "toString"].map((code) => ({
+      code,
+      message: "bad",
+      path: ["query"],
+    }));
+
+    logDomainError(logger, validationErrorFromStandardIssues(issues));
+
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      "ValidationError: schema validation failed",
+      {
+        errorKind: "ValidationError",
+        issueCount: 3,
+        issues: "query: too_big, query: invalid",
+      },
+    );
+  });
+
   it("logs a summary of schema issues instead of the message", () => {
     const logger = makeLogger();
     const error = validationErrorFromStandardIssues([
