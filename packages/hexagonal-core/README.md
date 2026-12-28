@@ -393,9 +393,7 @@ mapped to a `5xx` status (including unknown kinds) are tracked as exceptions,
 which trace-based log sampling never drops; the others are logged as warnings
 and follow the trace sampling. An optional third argument changes the level of
 the latter. Both carry the `errorKind` property; bind any other context to the
-logger with `logger.with(...)`. The message of a `ValidationError` built from
-schema issues can quote request data, so it is replaced by a summary of the
-issues, with codes not defined by Zod reported as `invalid`; any other message is logged as is:
+logger with `logger.with(...)`:
 
 ```ts
 import { logDomainError } from "@pagopa/hexagonal-core/adapters/logger";

@@ -143,117 +143,37 @@ describe("mountFastifyRoute stage logging", () => {
   it.each([
     {
       context: { middleware: "authenticate", stage: "middleware" },
+      detail: "authentication required",
       errorKind: "AuthenticationError",
       level: "debug",
       options: { authenticated: false },
       request: validRequest,
       status: 401,
-      summary: {},
     },
     {
       context: { stage: "request-validation" },
+      detail: "[body.id]: Invalid input",
       errorKind: "ValidationError",
       level: "warn",
       options: {},
       request: { payload: {} },
       status: 400,
-      summary: { issueCount: 1, issues: "body: invalid_type" },
     },
   ] as const)(
     "logs a $status from $context.stage once at $level",
-    async ({
-      context,
-      errorKind,
-      level,
-      options,
-      request,
-      status,
-      summary,
-    }) => {
+    async ({ context, detail, errorKind, level, options, request, status }) => {
       const { response, trackException, withContext, ...levels } =
         await sendLogged(options, request);
 
       expect(response.statusCode).toBe(status);
       expect(withContext).toHaveBeenCalledExactlyOnceWith(context);
       expect(levels[level]).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining(errorKind),
-        { errorKind, ...summary },
+        expect.stringContaining(detail),
+        { errorKind },
       );
       expect(trackException).not.toHaveBeenCalled();
     },
   );
-});
-
-describe("mountFastifyRoute logging of schema issues", () => {
-  const counters = z.record(z.string(), z.number());
-  const customCode = z.unknown().superRefine((_value, context) => {
-    context.issues.push({
-      code: SECRET as "custom",
-      input: undefined,
-      message: "rejected",
-    });
-  });
-
-  it.each([
-    {
-      body: { [SECRET]: "x" },
-      label: "a request record",
-      request: counters,
-      response: counters,
-    },
-    {
-      body: { [SECRET]: 1 },
-      label: "a request strict object",
-      request: z.strictObject({}),
-      response: counters,
-    },
-    {
-      body: { [SECRET]: "x" },
-      label: "a response record",
-      request: z.unknown(),
-      response: counters,
-    },
-    {
-      body: {},
-      label: "a request custom issue code",
-      request: customCode,
-      response: counters,
-    },
-    {
-      body: {},
-      label: "a response custom issue code",
-      request: z.unknown(),
-      response: customCode as unknown as typeof counters,
-    },
-  ])("does not log data from $label", async ({ body, request, response }) => {
-    const spies = makeSpyLogger();
-    const app = Fastify();
-    mountFastifyRoute(app, {
-      contract: defineRoute({
-        method: "post",
-        path: "/counters",
-        request: { body: request as z.ZodType },
-        response: { 200: response, 400: ProblemJson },
-      }),
-      inputMapper: () => ({}),
-      logger: spies.logger,
-      useCase: async () => ok(body as unknown as Record<string, number>),
-    });
-
-    await app.inject({ method: "POST", payload: body, url: "/counters" });
-    await app.close();
-
-    const logged = [
-      ...spies.withContext.mock.calls,
-      ...spies.warn.mock.calls,
-      ...spies.trackException.mock.calls.map(([{ error, properties }]) => [
-        error.message,
-        properties,
-      ]),
-    ];
-    expect(logged).toHaveLength(2);
-    expect(JSON.stringify(logged)).not.toContain(SECRET);
-  });
 });
 
 describe("mountFastifyRoute output-mapper logging", () => {
@@ -285,7 +205,7 @@ describe("mountFastifyRoute output-mapper logging", () => {
     {
       details: {
         issueCount: 1,
-        issues: "too_big",
+        issues: "[id]: too_big",
         reason: "body-schema-mismatch",
       },
       output: { ...validResponse, body: { id: SECRET } },
@@ -293,7 +213,7 @@ describe("mountFastifyRoute output-mapper logging", () => {
     {
       details: {
         issueCount: 1,
-        issues: "invalid_type",
+        issues: "[x-count]: invalid_type",
         reason: "headers-schema-mismatch",
       },
       output: { ...validResponse, headers: { "x-count": SECRET } },

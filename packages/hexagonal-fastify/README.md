@@ -276,7 +276,7 @@ happened:
 | `stage`              | Logged failures                                                                                                                                         | Extra properties                                                  |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `middleware`         | Returned errors, thrown values and duplicate context keys                                                                                               | `middleware`: function name, or tuple position when anonymous     |
-| `request-validation` | Request schema violations and values thrown by a schema                                                                                                 | `issues` and `issueCount`                                         |
+| `request-validation` | Request schema violations and values thrown by a schema                                                                                                 |                                                                   |
 | `input-mapper`       | Thrown values                                                                                                                                           |                                                                   |
 | `use-case`           | Returned errors and thrown values                                                                                                                       |                                                                   |
 | `output-mapper`      | Thrown values and responses that do not match the contract                                                                                              | `reason`; `issues` and `issueCount` for schema mismatches         |
@@ -310,16 +310,18 @@ tracked by `http-adapter`.
 
 ### Logged data
 
-The adapter never logs request payloads, headers or response values. Schema
-violations are summarized with `issueCount` and `issues`: the issue codes,
-preceded by the request part for request validation (e.g. `body: invalid_type`).
-Field names are left out because records and strict objects can expose keys
-sent by the caller; the `400` response still reports them in full. Codes not
-defined by Zod are reported as `invalid`. Requests
-rejected by Fastify with a `4xx` status report only the error code and status.
+The adapter never logs whole request payloads, headers or response bodies.
 
-The messages of any other returned or thrown error are logged as they are: do
-not put personal data in them.
+- Request violations are logged with the same detail as the `400` response,
+  e.g. `[body.id]: Invalid input: expected string, received undefined`.
+- Response mismatches report the path and code of the first 10 issues, e.g.
+  `[id]: too_big`.
+- Requests rejected by Fastify with a `4xx` status report only the error code
+  and status.
+
+Paths and messages can include keys chosen by the caller when a schema accepts
+or rejects dynamic keys (`z.record`, `z.strictObject`). The messages of returned
+and thrown errors are logged as they are: do not put personal data in them.
 
 The logger is optional: **without it no automatic error logging is added**.
 When it is provided, there is no need to wrap the use case or the middleware

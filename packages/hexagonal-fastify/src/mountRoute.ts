@@ -37,7 +37,6 @@ import {
   isNoBodyStatus,
   isRedirectEntry,
   isSuccessStatus,
-  toLoggableIssueCode,
 } from "@pagopa/hexagonal-core/adapters";
 import {
   logDomainError,
@@ -235,13 +234,18 @@ const normalizeHeaders = (entry: ResolvedSuccessEntry, raw: unknown) => {
   return { hasLocation, implicitLocation, inputs };
 };
 
-/**
- * Describes why a response does not match its contract. Issue messages and
- * paths are left out because they can hold response data, e.g. record keys.
- */
+/** Issues reported for one invalid response, to bound the log item size. */
+const MAX_LOGGED_ISSUES = 10;
+
+/** Lists the fields of a response that do not match its contract. */
 const describeIssues = (reason: string, { issues }: ZodError) => ({
   issueCount: issues.length,
-  issues: [...new Set(issues.map(toLoggableIssueCode))].join(", "),
+  issues: issues
+    .slice(0, MAX_LOGGED_ISSUES)
+    .map(
+      ({ code, path }) => `[${path.map(String).join(".") || "root"}]: ${code}`,
+    )
+    .join(", "),
   reason,
 });
 
