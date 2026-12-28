@@ -144,6 +144,7 @@ describe("makeDefaultApplicationInsightsLogger", () => {
     "emits %s() as a log record with OTel severity %i",
     (method, severityNumber) => {
       const logger = makeDefaultApplicationInsightsLogger({
+        minLevel: "debug",
         serviceName: SERVICE_NAME,
       });
 

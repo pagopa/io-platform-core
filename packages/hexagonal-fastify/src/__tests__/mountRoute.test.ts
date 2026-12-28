@@ -8,7 +8,10 @@ import {
   ProblemJson,
   type SuccessResponseFromMap,
 } from "@pagopa/hexagonal-core/adapters";
-import { noopLogger } from "@pagopa/hexagonal-core/adapters/logger";
+import {
+  noopLogger,
+  UNDESCRIBABLE_THROWN_VALUE_MESSAGE,
+} from "@pagopa/hexagonal-core/adapters/logger";
 import {
   AuthenticationError,
   GenericError,
@@ -20,7 +23,6 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { mountFastifyRoute } from "../mountRoute.js";
-import { UNDESCRIBABLE_THROWN_VALUE_MESSAGE } from "../withUseCaseErrorLogging.js";
 
 const UserSchema = z.object({ id: z.string(), name: z.string() });
 

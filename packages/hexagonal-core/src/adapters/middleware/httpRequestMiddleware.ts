@@ -2,10 +2,15 @@ import type { Result } from "neverthrow";
 
 import { err, ok } from "neverthrow";
 
-import type { HttpMappedError } from "../error-mapper/errorHttpMetadata.js";
+import type { Logger } from "../../domain/ports/outbound/index.js";
+import type {
+  ErrorKind,
+  HttpMappedError,
+} from "../error-mapper/errorHttpMetadata.js";
 import type { HttpRequestPayload } from "../validator/httpInputStandardSchemaValidator.js";
 
 import { type BaseError, GenericError } from "../../domain/errors/index.js";
+import { runLoggedStage } from "../logger/runLoggedStage.js";
 
 /** Empty context passed to a sequence before its first middleware. */
 export type EmptyHttpMiddlewareContext = Record<never, never>;
@@ -60,31 +65,61 @@ type RuntimeMiddleware = (
   input: HttpRequestMiddlewareInput<Record<string, unknown>>,
 ) => Promise<Result<Record<string, unknown>, BaseError>>;
 
-/** Runs middleware in tuple order and stops at the first error. */
+/**
+ * Rejections whose volume depends on the callers (missing credentials, denied
+ * access, rate limiting). They are logged at `debug` to avoid flooding the logs.
+ */
+const EXPECTED_REJECTIONS: ReadonlySet<string> = new Set<ErrorKind>([
+  "AuthenticationError",
+  "ForbiddenError",
+  "TooManyRequestsError",
+]);
+
+/**
+ * Runs middleware in tuple order and stops at the first error.
+ *
+ * With a `logger`, the failure that stops the sequence is logged with
+ * `stage: "middleware"` and a `middleware` property holding the function name,
+ * or its position in the tuple when the function is anonymous. `401`, `403` and
+ * `429` rejections are logged at `debug`, other client errors as warnings.
+ */
 export const executeHttpMiddlewareSequence = async <
   const Middlewares extends HttpMiddlewareSequence,
 >(
   payload: Readonly<HttpRequestPayload>,
   middlewares: Middlewares & NoInfer<EnsureHttpMiddlewareSequence<Middlewares>>,
+  logger?: Logger,
 ): Promise<
   Result<HttpMiddlewareContext<Middlewares>, HttpMiddlewareErrors<Middlewares>>
 > => {
   let context: Record<string, unknown> = {};
   const stages = middlewares as unknown as readonly RuntimeMiddleware[];
 
-  for (const stage of stages) {
-    const result = await stage({ context, payload });
+  for (const [index, middleware] of stages.entries()) {
+    const result = await runLoggedStage<Record<string, unknown>, BaseError>(
+      logger,
+      { middleware: middleware.name || String(index), stage: "middleware" },
+      async () => {
+        const added = await middleware({ context, payload });
+        if (added.isErr()) return added;
+
+        const duplicateKey = Object.keys(added.value).find((key) =>
+          Object.hasOwn(context, key),
+        );
+        // Copied here so that a throwing getter is logged with its middleware.
+        return duplicateKey === undefined
+          ? ok({ ...added.value })
+          : err(
+              new GenericError(
+                `Duplicate middleware context key: ${duplicateKey}`,
+              ),
+            );
+      },
+      ({ kind }) => (EXPECTED_REJECTIONS.has(kind) ? "debug" : "warn"),
+    );
 
     if (result.isErr()) {
       return err(result.error as HttpMiddlewareErrors<Middlewares>);
-    }
-
-    for (const key of Object.keys(result.value)) {
-      if (Object.prototype.hasOwnProperty.call(context, key)) {
-        return err(
-          new GenericError(`Duplicate middleware context key: ${key}`),
-        );
-      }
     }
 
     context = { ...context, ...result.value };

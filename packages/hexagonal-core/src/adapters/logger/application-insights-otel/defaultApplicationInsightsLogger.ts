@@ -1,10 +1,15 @@
-import type { Logger } from "../../../domain/ports/outbound/index.js";
+import type { Logger, LogLevel } from "../../../domain/ports/outbound/index.js";
 
 import { makeApplicationInsightsLogger } from "../applicationInsightsLogger.js";
 import { makeApplicationInsightsTelemetryClient } from "./telemetryClient.js";
 
 /** Options for {@link makeDefaultApplicationInsightsLogger}. */
 export interface DefaultApplicationInsightsLoggerOptions {
+  /**
+   * Least severe level exported; traces below it are discarded. Events and
+   * exceptions are always exported. Defaults to `"info"`.
+   */
+  readonly minLevel?: LogLevel;
   /**
    * Non-blank service name, used as the OpenTelemetry logger name. It is NOT added to
    * the item properties: the Application Insights `cloud_RoleName` comes from
@@ -25,11 +30,12 @@ export interface DefaultApplicationInsightsLoggerOptions {
  * For a custom telemetry client use `makeApplicationInsightsLogger` from
  * `@pagopa/hexagonal-core/adapters/logger`.
  *
- * @param options The service name.
+ * @param options The service name and the minimum level.
  * @returns A non-throwing {@link Logger}.
  * @throws {TypeError} If `serviceName` is not a non-blank string.
  */
 export const makeDefaultApplicationInsightsLogger = ({
+  minLevel,
   serviceName,
 }: DefaultApplicationInsightsLoggerOptions): Logger => {
   if (typeof serviceName !== "string" || serviceName.trim().length === 0) {
@@ -38,5 +44,6 @@ export const makeDefaultApplicationInsightsLogger = ({
 
   return makeApplicationInsightsLogger({
     client: makeApplicationInsightsTelemetryClient(serviceName),
+    minLevel,
   });
 };

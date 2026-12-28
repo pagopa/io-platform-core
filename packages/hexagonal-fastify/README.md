@@ -29,7 +29,7 @@ pnpm add @pagopa/hexagonal-fastify @pagopa/hexagonal-core fastify zod neverthrow
   output as the body, ignores it for `204`, or uses a string as redirect Location.
   Optional `middlewares` run after Fastify parsing and before request-schema
   validation; their append-only context is passed to `inputMapper`. An
-  optional `logger` logs the errors returned by the use case (see
+  optional `logger` logs the failures of every request stage (see
   [Error logging](#error-logging)). Custom response-header schemas are
   supported on success responses only; error headers remain owned by the
   RFC 7807 mapper.
@@ -256,9 +256,8 @@ schemas remain supported as response entries.
 ## Error logging
 
 Pass a `Logger` (port from `@pagopa/hexagonal-core/domain/ports`) to
-`mountFastifyRoute` to enable automatic error logging. **Only the `use-case`
-stage is logged automatically today**; errors from other stages (middleware,
-request validation, and mappers) are not logged yet.
+`mountFastifyRoute` to log the failures of every request stage. Successful
+requests are not logged, and responses are the same with or without a logger.
 
 Bind your own context (e.g. `component`) with `logger.with` before passing it:
 
@@ -271,26 +270,62 @@ mountFastifyRoute(app, {
 });
 ```
 
-### `stage: "use-case"`
+Each failure is logged on a child logger whose `stage` property tells where it
+happened:
 
-Both returned errors and thrown exceptions are logged on a child logger
-carrying `stage: "use-case"` in addition to the app context.
+| `stage`              | Logged failures                                                                                                                                         | Extra properties                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `middleware`         | Returned errors, thrown values and duplicate context keys                                                                                               | `middleware`: function name, or tuple position when anonymous     |
+| `request-validation` | Request schema violations and values thrown by a schema                                                                                                 |                                                                   |
+| `input-mapper`       | Thrown values                                                                                                                                           |                                                                   |
+| `use-case`           | Returned errors and thrown values                                                                                                                       |                                                                   |
+| `output-mapper`      | Thrown values and responses that do not match the contract                                                                                              | `reason`; `issues` and `issueCount` for schema mismatches         |
+| `http-adapter`       | Requests rejected by Fastify (malformed body, unsupported media type, hooks), serialization failures and error responses that do not match the contract | `errorCode` and `statusCode`, or `reason` and `originalErrorKind` |
+
+### Severity
 
 - **Returned errors** are logged with `logDomainError` from
   `@pagopa/hexagonal-core/adapters/logger`. Errors mapped to a `5xx` status
   (including unknown kinds) are tracked as exceptions. The others are logged
   as warnings with their `errorKind`. Export depends on the configured
   telemetry and sampling policies.
-- **Thrown values** are tracked as exceptions. Native errors, including
-  errors from another Node.js VM context, are passed to the logger unchanged
-  to preserve their original stack. Other values are kept as the `cause` of a
-  new `Error`: primitives are converted to strings for the log message, while
-  objects and functions use a fixed message without invoking their string
-  conversion. The original value is rethrown unchanged to the HTTP handler.
+- **`401`, `403` and `429` errors returned by a middleware** are logged at
+  `debug`: their volume depends on the callers and they would flood the logs.
+  The Application Insights logger discards them by default; set
+  `minLevel: "debug"` on it to see which middleware rejects the requests. The
+  same errors returned by the use case are still warnings.
+- **Thrown values** are tracked as exceptions with `logThrownValue`. Native
+  errors, including errors from another Node.js VM context, are passed to the
+  logger unchanged to preserve their original stack. Other values are kept as
+  the `cause` of a new `Error`: primitives are converted to strings for the log
+  message, while objects and functions use a fixed message without invoking
+  their string conversion.
+- **Requests rejected by Fastify** with a `4xx` status are warnings; any other
+  error reaching the route error handler is tracked as an exception.
+
+A failure is logged once, by the stage where it happened. An error whose status
+is missing from the contract is a second failure: the original error is logged
+by its own stage, and the mismatch that turns the response into a `500` is
+tracked by `http-adapter`.
+
+### Logged data
+
+The adapter never logs whole request payloads, headers or response bodies.
+
+- Request violations are logged with the same detail as the `400` response,
+  e.g. `[body.id]: Invalid input: expected string, received undefined`.
+- Response mismatches report the path and code of the first 10 issues, e.g.
+  `[id]: too_big`.
+- Requests rejected by Fastify with a `4xx` status report only the error code
+  and status.
+
+Paths and messages can include keys chosen by the caller when a schema accepts
+or rejects dynamic keys (`z.record`, `z.strictObject`). The messages of returned
+and thrown errors are logged as they are: do not put personal data in them.
 
 The logger is optional: **without it no automatic error logging is added**.
-When it is provided, there is no need to wrap the use case with a logging
-decorator.
+When it is provided, there is no need to wrap the use case or the middleware
+with a logging decorator.
 
 ## Architecture decisions
 

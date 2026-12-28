@@ -47,6 +47,11 @@ export interface ApplicationInsightsLoggerDeps {
   readonly baseProperties?: LogProperties;
   /** Pre-initialized telemetry client from the corporate tracing library. */
   readonly client: AppInsightsTelemetryClient;
+  /**
+   * Least severe level sent to the client; traces below it are discarded.
+   * Events and exceptions are always sent. Defaults to `"info"`.
+   */
+  readonly minLevel?: LogLevel;
 }
 
 /**
@@ -61,13 +66,14 @@ export interface ApplicationInsightsLoggerDeps {
  * propagating them to the caller. Tracking methods do not await asynchronous
  * client implementations.
  *
- * @param deps Injected client + base properties.
+ * @param deps Injected client, base properties and minimum level.
  * @returns A non-throwing {@link Logger}.
  */
 export const makeApplicationInsightsLogger = (
   deps: ApplicationInsightsLoggerDeps,
 ): Logger => {
-  const { baseProperties, client } = deps;
+  const { baseProperties, client, minLevel = "info" } = deps;
+  const minSeverity = toAppInsightsSeverity(minLevel);
 
   /** Merge base + call-site properties (call-site wins). */
   const merge = (properties?: LogProperties): Record<string, unknown> => ({
@@ -99,14 +105,14 @@ export const makeApplicationInsightsLogger = (
     level: LogLevel,
     message: string,
     properties?: LogProperties,
-  ): void =>
+  ): void => {
+    const severity = toAppInsightsSeverity(level);
+    if (severity < minSeverity) return;
+
     sendTelemetrySafely("trackTrace", () =>
-      client.trackTrace({
-        message,
-        properties: merge(properties),
-        severity: toAppInsightsSeverity(level),
-      }),
+      client.trackTrace({ message, properties: merge(properties), severity }),
     );
+  };
 
   const logger: Logger = {
     debug: (message, properties) => trace("debug", message, properties),
@@ -150,6 +156,7 @@ export const makeApplicationInsightsLogger = (
       makeApplicationInsightsLogger({
         baseProperties: { ...baseProperties, ...context },
         client,
+        minLevel,
       }),
   };
 

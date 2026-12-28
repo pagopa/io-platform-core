@@ -1,3 +1,4 @@
+import type { Logger } from "@pagopa/hexagonal-core/domain/ports";
 import type { FastifyInstance } from "fastify";
 
 import { defineRoute } from "@pagopa/hexagonal-core/adapters";
@@ -27,12 +28,14 @@ export const mountValidateFiscalCodeHandler = (
   server: FastifyInstance,
   useCase: ValidateFiscalCodeUseCase,
   config?: ErrorResponderConfig,
+  logger?: Logger,
 ): void => {
   mountFastifyRoute(
     server,
     {
       contract: validateFiscalCodeContract,
       inputMapper: (req) => req.body,
+      logger: logger?.with({ component: "validateFiscalCode" }),
       useCase,
     },
     config,

@@ -5,6 +5,8 @@ import { createApp } from "./createApp.js";
 
 const logger = process.env.APPLICATIONINSIGHTS_CONNECTION_STRING?.trim()
   ? makeDefaultApplicationInsightsLogger({
+      // The telemetry test endpoint also emits a debug trace.
+      minLevel: "debug",
       serviceName: "io-example-hexagonal-fastify",
     })
   : noopLogger;

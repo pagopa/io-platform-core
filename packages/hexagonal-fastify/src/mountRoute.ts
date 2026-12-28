@@ -21,10 +21,11 @@ import type { BaseError } from "@pagopa/hexagonal-core/domain/errors";
 import type {
   InputValidator,
   Logger,
+  LogProperties,
   UseCase,
 } from "@pagopa/hexagonal-core/domain/ports";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { ZodType } from "zod";
+import type { ZodError, ZodType } from "zod";
 
 import {
   assertResponseCategories,
@@ -37,10 +38,16 @@ import {
   isRedirectEntry,
   isSuccessStatus,
 } from "@pagopa/hexagonal-core/adapters";
+import {
+  logDomainError,
+  logThrownValue,
+} from "@pagopa/hexagonal-core/adapters/logger";
 import { GenericError } from "@pagopa/hexagonal-core/domain/errors";
+import { err, ok, type Result } from "neverthrow";
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import { z as zod } from "zod";
 
+import { logAdapterError } from "./adapterErrorLogging.js";
 import {
   ErrorResponderConfig,
   sendContractErrorResponse,
@@ -51,7 +58,6 @@ import {
   type SuccessResponder,
 } from "./httpHandlerBuilder.js";
 import { fastifyExtractPayload } from "./validator/fastifyRequestValidator.js";
-import { withUseCaseErrorLogging } from "./withUseCaseErrorLogging.js";
 
 const fastifyMethod = {
   delete: "DELETE",
@@ -228,16 +234,52 @@ const normalizeHeaders = (entry: ResolvedSuccessEntry, raw: unknown) => {
   return { hasLocation, implicitLocation, inputs };
 };
 
-const decodeHeaders = async (entry: ResolvedSuccessEntry, raw: unknown) => {
-  if (entry.hasDuplicateHeaders) return undefined;
+/** Issues reported for one invalid response, to bound the log item size. */
+const MAX_LOGGED_ISSUES = 10;
+
+/** Lists the fields of a response that do not match its contract. */
+const describeIssues = (reason: string, { issues }: ZodError) => ({
+  issueCount: issues.length,
+  issues: issues
+    .slice(0, MAX_LOGGED_ISSUES)
+    .map(
+      ({ code, path }) => `[${path.map(String).join(".") || "root"}]: ${code}`,
+    )
+    .join(", "),
+  reason,
+});
+
+const decodeBody = async (
+  entry: ResolvedSuccessEntry,
+  description: { body?: unknown },
+): Promise<Result<unknown, LogProperties>> => {
+  const hasBody = "body" in description;
+  if (entry.kind !== SuccessKind.Body)
+    return hasBody ? err({ reason: "unexpected-body" }) : ok(undefined);
+  if (!hasBody) return err({ reason: "missing-body" });
+  const result = await entry.schema.safeParseAsync(description.body);
+  return result.success
+    ? ok(result.data)
+    : err(describeIssues("body-schema-mismatch", result.error));
+};
+
+const decodeHeaders = async (
+  entry: ResolvedSuccessEntry,
+  raw: unknown,
+): Promise<
+  Result<Record<string, number | string | string[]>, LogProperties>
+> => {
+  const invalid = err({ reason: "invalid-headers" });
+  if (entry.hasDuplicateHeaders) return invalid;
   const normalized = normalizeHeaders(entry, raw === undefined ? {} : raw);
-  if (!normalized) return undefined;
+  if (!normalized) return invalid;
   const { hasLocation, implicitLocation, inputs } = normalized;
   const schema = entry.headerSchema;
   let headers: Record<string, unknown> = inputs;
   if (schema) {
     const parsed = await schema.safeParseAsync(inputs);
-    if (!parsed.success) return undefined;
+    if (!parsed.success)
+      return err(describeIssues("headers-schema-mismatch", parsed.error));
     headers = parsed.data;
   }
   if (entry.kind === SuccessKind.Redirect) {
@@ -245,7 +287,7 @@ const decodeHeaders = async (entry: ResolvedSuccessEntry, raw: unknown) => {
     const location = Object.entries(headers).find(
       ([key]) => key.toLowerCase() === "location",
     )?.[1];
-    if (typeof location !== "string" || location.length === 0) return undefined;
+    if (typeof location !== "string" || location.length === 0) return invalid;
   }
   const validated: Record<string, number | string | string[]> = {};
   for (const [key, value] of Object.entries(headers)) {
@@ -255,14 +297,14 @@ const decodeHeaders = async (entry: ResolvedSuccessEntry, raw: unknown) => {
       typeof value !== "number" &&
       !(Array.isArray(value) && value.every((item) => typeof item === "string"))
     )
-      return undefined;
+      return invalid;
     validateHeaderName(key);
     for (const item of Array.isArray(value) ? value : [value]) {
       validateHeaderValue(key, String(item));
     }
     validated[key] = value;
   }
-  return validated;
+  return ok(validated);
 };
 
 const buildDefaultMapper = (entries: Map<number, ResolvedSuccessEntry>) => {
@@ -299,31 +341,36 @@ const buildSuccessResponder = <O>(
   outputMapper: ((output: O) => unknown) | undefined,
   onError: ErrorResponder,
   committedReplies: WeakSet<FastifyReply>,
+  logger: Logger | undefined,
 ): SuccessResponder<O> => {
   const mapOutput = outputMapper ?? buildDefaultMapper(entries);
   return async (output, reply) => {
-    const invalid = () =>
-      onError(reply, new GenericError("Output encoding failed."));
+    const invalid = (details: LogProperties) => {
+      const error = new GenericError("Output encoding failed.");
+      if (logger) {
+        logDomainError(
+          logger.with({ ...details, stage: "output-mapper" }),
+          error,
+        );
+      }
+      return onError(reply, error);
+    };
     try {
       const mapped = mapOutput(output);
       if (!mapped || typeof mapped !== "object" || Array.isArray(mapped))
-        return invalid();
+        return invalid({ reason: "invalid-mapper-result" });
       const description = mapped as {
         body?: unknown;
         headers?: unknown;
         status?: unknown;
       };
-      if (typeof description.status !== "number") return invalid();
-      const selected = entries.get(description.status);
-      if (!selected) return invalid();
-      const hasBody = "body" in description;
-      let body: unknown;
-      if (selected.kind === SuccessKind.Body) {
-        if (!hasBody) return invalid();
-        const result = await selected.schema.safeParseAsync(description.body);
-        if (!result.success) return invalid();
-        body = result.data;
-      } else if (hasBody) return invalid();
+      const selected =
+        typeof description.status === "number"
+          ? entries.get(description.status)
+          : undefined;
+      if (!selected) return invalid({ reason: "undeclared-status" });
+      const body = await decodeBody(selected, description);
+      if (body.isErr()) return invalid(body.error);
 
       let headers;
       if (
@@ -331,8 +378,9 @@ const buildSuccessResponder = <O>(
         selected.headerSchema ||
         description.headers !== undefined
       ) {
-        headers = await decodeHeaders(selected, description.headers);
-        if (!headers) return invalid();
+        const decoded = await decodeHeaders(selected, description.headers);
+        if (decoded.isErr()) return invalid(decoded.error);
+        headers = decoded.value;
       }
       committedReplies.add(reply);
       reply.code(selected.status);
@@ -341,11 +389,16 @@ const buildSuccessResponder = <O>(
           reply.header(key, value);
       }
       return selected.kind === SuccessKind.Body
-        ? reply.send(body)
+        ? reply.send(body.value)
         : reply.send();
-    } catch {
-      if (committedReplies.delete(reply)) clearSuccessHeaders(reply, entries);
-      return invalid();
+    } catch (thrown) {
+      const isCommitted = committedReplies.delete(reply);
+      if (isCommitted) clearSuccessHeaders(reply, entries);
+      if (logger) {
+        const stage = isCommitted ? "http-adapter" : "output-mapper";
+        logThrownValue(logger.with({ stage }), thrown);
+      }
+      return onError(reply, new GenericError("Output encoding failed."));
     }
   };
 };
@@ -362,12 +415,13 @@ const buildSuccessResponder = <O>(
  * must also accept and return RFC 7807 Problem Details.
  * `inputMapper` receives the validated request and accumulated middleware context.
  *
- * Error logging: when `spec.logger` is provided, every error returned by the
- * use case is logged with `logDomainError` on a child logger carrying
- * `stage: "use-case"`: errors mapped to a `5xx` status are tracked as
- * exceptions, the others are logged as warnings. An
- * exception thrown by the use case is tracked with its original stack; the
- * response is unchanged (a generic `500`). Without a logger nothing is logged.
+ * Error logging: when `spec.logger` is provided, every failure is logged on a
+ * child logger whose `stage` tells where it happened: `middleware`,
+ * `request-validation`, `input-mapper`, `use-case`, `output-mapper` or
+ * `http-adapter`. Failures mapped to a `5xx` status and thrown values are
+ * tracked as exceptions, the others are logged as warnings, except `401`,
+ * `403` and `429` returned by a middleware, logged at `debug`. Responses are the
+ * same with or without a logger, and successful requests are not logged.
  *
  * @typeParam Req Request schemas declared by the contract.
  * @typeParam Resp Response map declared by the contract.
@@ -444,12 +498,7 @@ export function mountFastifyRoute<
   const successEntries = resolveSuccessEntries(spec.contract.response);
   const committedReplies = new WeakSet<FastifyReply>();
 
-  const useCase = spec.logger
-    ? withUseCaseErrorLogging(
-        spec.useCase,
-        spec.logger.with({ stage: "use-case" }),
-      )
-    : spec.useCase;
+  const { logger, useCase } = spec;
 
   const wire = buildWireSchema(spec.contract.request);
 
@@ -458,13 +507,20 @@ export function mountFastifyRoute<
   ) as InputValidator<HttpRequestPayload, WireRequest<Req>>;
 
   const onError: ErrorResponder = (reply, error) =>
-    sendContractErrorResponse(reply, error, spec.contract.response, config);
+    sendContractErrorResponse(
+      reply,
+      error,
+      spec.contract.response,
+      config,
+      logger,
+    );
 
   const onSuccess = buildSuccessResponder<O>(
     successEntries,
     spec.outputMapper,
     onError,
     committedReplies,
+    logger,
   );
 
   const execute = (request: FastifyRequest) => {
@@ -486,8 +542,16 @@ export function mountFastifyRoute<
           inputMapper,
           useCase,
           spec.middlewares,
+          logger,
         )
-      : executeHttpRequestPipeline(payload, validator, inputMapper, useCase);
+      : executeHttpRequestPipeline(
+          payload,
+          validator,
+          inputMapper,
+          useCase,
+          undefined,
+          logger,
+        );
   };
 
   const handler = createHttpHandlerFromExecution(
@@ -499,6 +563,7 @@ export function mountFastifyRoute<
 
   server.route({
     errorHandler: (error, _request, reply) => {
+      if (logger) logAdapterError(logger, error, reply.statusCode);
       if (committedReplies.delete(reply))
         clearSuccessHeaders(reply, successEntries);
       if (!("serialization" in error)) return reply.send(error);

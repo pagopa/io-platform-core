@@ -1,5 +1,5 @@
 import type { BaseError } from "../../domain/errors/index.js";
-import type { Logger } from "../../domain/ports/outbound/index.js";
+import type { Logger, LogLevel } from "../../domain/ports/outbound/index.js";
 
 import {
   type ErrorKind,
@@ -23,15 +23,21 @@ const statusOf = (kind: string): number =>
  *    `BadGatewayError` or an unknown `kind`) are tracked as exceptions, which
  *    trace-based log sampling never drops;
  *  - client-side failures (status `< 500`, e.g. `ValidationError`,
- *    `NotFoundError`) are logged as warnings, which follow the trace sampling.
+ *    `NotFoundError`) are logged as warnings, or at `clientErrorLevel`, and
+ *    follow the trace sampling.
  *
  * Both items carry the `errorKind` property; bind any other context to the
  * logger with `logger.with(...)`.
  *
  * @param logger Logger to write to (typically a child bound to a component).
  * @param error The domain error to log.
+ * @param clientErrorLevel Level used for client-side failures.
  */
-export const logDomainError = (logger: Logger, error: BaseError): void => {
+export const logDomainError = (
+  logger: Logger,
+  error: BaseError,
+  clientErrorLevel: LogLevel = "warn",
+): void => {
   const itemProperties = { errorKind: error.kind };
 
   if (statusOf(error.kind) >= 500) {
@@ -39,5 +45,5 @@ export const logDomainError = (logger: Logger, error: BaseError): void => {
     return;
   }
 
-  logger.warn(`${error.kind}: ${error.message}`, itemProperties);
+  logger[clientErrorLevel](`${error.kind}: ${error.message}`, itemProperties);
 };
